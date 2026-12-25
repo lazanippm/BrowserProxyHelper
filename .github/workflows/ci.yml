@@ -29,7 +29,7 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm build:firefox
-      - name: e2e（Chromium）
+      - name: Chromium end-to-end tests
         run: |
           pnpm exec playwright install --with-deps chromium --no-shell
           pnpm e2e

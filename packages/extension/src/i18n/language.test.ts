@@ -29,9 +29,11 @@ describe('Extension language', () => {
     setLanguage('zh-CN');
     expect(documentElement.lang).toBe('zh-CN');
     expect(t('common.settings')).toBe('设置');
+    expect(['A', 'B'].join(t('common.listSeparator'))).toBe('A、B');
     expect(parseSubscription('').diagnostics[0]?.message).toBe('订阅内容为空');
     setLanguage('en');
     expect(documentElement.lang).toBe('en');
+    expect(['A', 'B'].join(t('common.listSeparator'))).toBe('A, B');
     setMessageLanguage('zh-CN');
     expect(msg('profile.default')).toBe('默认配置');
     expect(parseSubscription('').diagnostics[0]?.message).toBe('订阅内容为空');

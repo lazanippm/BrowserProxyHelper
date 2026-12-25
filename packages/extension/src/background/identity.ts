@@ -363,7 +363,7 @@ export class IdentityService {
   }
 }
 
-// ── WebRTC（WebRtcGuard，ARCHITECTURE §10.6） ───────────────
+// WebRTC policy (WebRtcGuard, ARCHITECTURE section 10.6)
 
 /** Return the desired webRTCIPHandlingPolicy or null to restore browser control. */
 export function webRtcPolicyFor(state: EngineState): string | null {

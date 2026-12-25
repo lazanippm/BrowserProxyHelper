@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser';
 import type { BlobStore, KeyValueArea, LockPort, StorageChange } from '../ports.ts';
 import { msg } from '../../i18n/messages.ts';
 
-/** storage.local / storage.session。 */
+/** Adapters for storage.local and storage.session. */
 export function storageArea(area: 'local' | 'session'): KeyValueArea {
   const store = browser.storage[area];
   return {

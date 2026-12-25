@@ -21,10 +21,10 @@ defineProps<{ status: StatusView; error?: string | null }>();
       {{ t('banner.noUsable') }}
     </p>
     <p v-if="status.downloading.length" class="ph-banner info">
-      {{ t('banner.downloading', { names: status.downloading.join('、') }) }}
+      {{ t('banner.downloading', { names: status.downloading.join(t('common.listSeparator')) }) }}
     </p>
     <p v-else-if="status.missingRuleSets.length" class="ph-banner">
-      {{ t('banner.missing', { names: status.missingRuleSets.join('、') }) }}
+      {{ t('banner.missing', { names: status.missingRuleSets.join(t('common.listSeparator')) }) }}
     </p>
   </div>
 </template>

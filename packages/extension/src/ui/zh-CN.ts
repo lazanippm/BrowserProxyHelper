@@ -70,6 +70,7 @@ export const zhCN: Record<MessageKey, string> = {
 
   'common.settings': '设置',
   'common.save': '保存',
+  'common.listSeparator': '、',
   'common.cancel': '取消',
   'common.delete': '删除',
   'common.add': '添加',

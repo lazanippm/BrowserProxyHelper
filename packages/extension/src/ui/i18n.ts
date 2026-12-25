@@ -74,6 +74,7 @@ const en = {
 
   'common.settings': 'Settings',
   'common.save': 'Save',
+  'common.listSeparator': ', ',
   'common.cancel': 'Cancel',
   'common.delete': 'Delete',
   'common.add': 'Add',

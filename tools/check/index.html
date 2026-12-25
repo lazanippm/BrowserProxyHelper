@@ -270,7 +270,7 @@
           setTimeout(() => {
             pc.close();
             out.textContent = found.size
-              ? Array.from(found).join('，')
+              ? Array.from(found).join(', ')
               : 'No candidates found. WebRTC may be restricted or the network may be unavailable.';
           }, 3000);
         });
