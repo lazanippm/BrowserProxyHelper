@@ -18,7 +18,13 @@ pnpm build
 | Chrome or Edge 120+ | Open `chrome://extensions` or `edge://extensions`, turn on Developer mode, choose **Load unpacked** and select `packages/extension/.output/chrome-mv3`. |
 | Firefox 128+ | Run `pnpm build:firefox`. In `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and select `packages/extension/.output/firefox-mv3/manifest.json`. |
 
-The repository contains the files needed to build both variants. Generated packages and local browser profiles are excluded from version control.
+Prefer a prebuilt package? Download the ZIP for your browser from [Releases](https://github.com/lazanippm/BrowserProxyHelper/releases) and extract it. Load the extracted directory in Chrome or Edge, or select its `manifest.json` as a temporary Firefox add-on. The release builds are unsigned.
+
+## Release automation
+
+Use **Actions → Release → Run workflow** for a preview. Enter a version such as `v1.2.3` and download the artifact from that run. A manual run never creates a tag or release.
+
+Pushing a new `vX.Y.Z` tag runs the same checks and publishes the Chrome, Edge and Firefox ZIPs to GitHub Releases. Normal pushes and pull requests run the checks without publishing. See the [release guide](docs/STORE.md#github-releases).
 
 ## Start routing
 
@@ -50,7 +56,7 @@ ProxyHelper uses the browser's proxy APIs. It preserves unsupported nodes such a
 | `pnpm compat` | Update the compatibility tables from the capability registry |
 | `pnpm icons` | Render the extension icons from the SVG source |
 | `pnpm spike` | Reproduce the [browser experiments](docs/SPIKES.md) |
-| `pnpm zip` | Create local [store packages](docs/STORE.md) |
+| `pnpm zip` | Build Chrome, Edge and Firefox ZIPs and the local Firefox review archive |
 
 The [architecture](docs/ARCHITECTURE.md) describes the routing engine, browser adapters and injected scripts. The [decision records](docs/DECISIONS.md), [research notes](docs/RESEARCH.md) and [roadmap](docs/PLAN.md) cover design trade-offs and remaining work, including Firefox end-to-end testing.
 

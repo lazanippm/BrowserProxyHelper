@@ -4,6 +4,19 @@
 
 适用于 Chrome Web Store、Microsoft Edge Add-ons、Firefox Add-ons（AMO）。文案中英两份，按商店要求填写。
 
+## GitHub 自动发布
+
+在 **Actions → Release → Run workflow** 中填写 `v1.2.3` 这样的版本号即可试跑。通过检查后，可在这次运行的 Artifacts 中下载包含三个浏览器 ZIP 的文件，保留 7 天。手动试跑不会创建标签、发布 Release 或提交到扩展商店。
+
+正式发布时，在需要发布的提交上创建版本标签并推送。请把示例换成尚未用过的版本号。
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+版本号由三个 0 至 65535 的整数构成，不能有多余的前导零，不接受 `v0.0.0` 或预发布后缀。构建时会把版本号写入三个扩展的清单。通过检查后，工作流会核对标签仍指向已测试的提交，再创建 Release 并附加三个 ZIP。GitHub 另有自动生成的源码下载链接。Firefox 包未签名，可用于临时加载测试。
+
 ## 1. 打包
 
 ```powershell
@@ -15,9 +28,10 @@ pnpm zip
 
 | 文件 | 用于 |
 |---|---|
-| `proxyhelper-<版本>-chrome.zip` | Chrome Web Store、Edge Add-ons（同一个包） |
+| `proxyhelper-<版本>-chrome.zip` | Chrome Web Store |
+| `proxyhelper-<版本>-edge.zip` | Edge Add-ons |
 | `proxyhelper-<版本>-firefox.zip` | AMO |
-| `proxyhelper-<版本>-sources.zip` | AMO 要求的源码包（构建产物经过打包压缩时必须提供） |
+| `proxyhelper-<版本>-sources.zip` | 本地生成的 AMO 审核源码包，请在提交前检查内容。GitHub 工作流不生成此包。 |
 
 版本号在 `packages/extension/package.json` 的 `version`。
 

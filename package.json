@@ -25,7 +25,7 @@
     "spike": "node spikes/run.ts",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build && pnpm build:firefox",
     "compat": "node tools/compat.ts",
-    "zip": "pnpm --filter @proxyhelper/extension zip && pnpm --filter @proxyhelper/extension zip:firefox",
+    "zip": "pnpm --filter @proxyhelper/extension zip && pnpm --filter @proxyhelper/extension zip:edge && pnpm --filter @proxyhelper/extension zip:firefox",
     "icons": "node tools/icons/render.ts"
   },
   "devDependencies": {

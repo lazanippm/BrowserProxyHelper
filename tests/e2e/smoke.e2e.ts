@@ -21,7 +21,8 @@ test('The About page connects to the background service worker', async ({
   await page.goto(`chrome-extension://${extensionId}/options.html#about`);
   const status = page.getByTestId('bg-status');
   await expect(status).toHaveAttribute('data-state', 'ok');
-  await expect(status).toContainText('0.0.0');
+  const version = await page.evaluate(() => chrome.runtime.getManifest().version);
+  await expect(status).toContainText(version);
 });
 
 test('The options page starts in English and persists the selected language', async ({

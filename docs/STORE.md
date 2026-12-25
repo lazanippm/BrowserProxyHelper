@@ -2,15 +2,31 @@
 
 [简体中文](zh-CN/STORE.md)
 
+## GitHub Releases
+
+Open **Actions → Release → Run workflow** on the default branch to preview a release. Enter a tag-shaped version such as `v1.2.3`. The run stores a single artifact containing three browser ZIPs for seven days. It does not create a tag, publish a release or submit anything to an extension store.
+
+To publish, tag the commit you want to release and push that tag. Replace the example with an unused version.
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Use three decimal components, each from 0 to 65535, without leading zeros. The workflow rejects `v0.0.0` and suffixes such as `-beta`. WXT uses the numeric part of the tag as the manifest version for all three browsers. The build leaves the package files in Git unchanged.
+
+CI tests the code, builds all three Manifest V3 targets, checks the ZIP contents and runs the Chromium integration suite. The publish job checks that the tag still points to the tested commit before creating a release. It attaches only the three verified browser packages. GitHub also displays its own source code links. The Firefox ZIP is unsigned and can be loaded temporarily for testing.
+
 ## Prepare the packages
 
 Run `pnpm check` followed by `pnpm zip` from the repository root. The version comes from `packages/extension/package.json`. Review the generated archives in `packages/extension/.output/` before submission. Leave release archives and personal profiles out of Git.
 
 | File | Destination |
 | --- | --- |
-| `proxyhelper-<version>-chrome.zip` | Chrome Web Store and Microsoft Edge Add-ons |
+| `proxyhelper-<version>-chrome.zip` | Chrome Web Store |
+| `proxyhelper-<version>-edge.zip` | Microsoft Edge Add-ons |
 | `proxyhelper-<version>-firefox.zip` | Firefox Add-ons |
-| `proxyhelper-<version>-sources.zip` | Firefox source review |
+| `proxyhelper-<version>-sources.zip` | Local Firefox source review only. Inspect the contents before submission. |
 
 Keep the Firefox extension ID `{376cd751-8161-4e83-ad9a-976059ba6d38}` in `packages/extension/wxt.config.ts` stable so existing installations can receive updates.
 

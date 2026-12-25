@@ -3,6 +3,7 @@ import { buildInjectAssets } from '../../tools/inject-assets.ts';
 
 /** Keep the Firefox extension ID stable after publishing to AMO (docs/STORE.md). */
 const GECKO_ID = '{376cd751-8161-4e83-ad9a-976059ba6d38}';
+const releaseVersion = process.env.PROXYHELPER_VERSION;
 
 // See docs/ARCHITECTURE.md §11 for permissions and public/_locales for names, descriptions and commands.
 export default defineConfig({
@@ -16,6 +17,7 @@ export default defineConfig({
       name: '__MSG_extName__',
       description: '__MSG_extDescription__',
       default_locale: 'en',
+      ...(releaseVersion ? { version: releaseVersion } : {}),
       ...(firefox
         ? {
             browser_specific_settings: {
@@ -57,6 +59,8 @@ export default defineConfig({
     };
   },
   zip: {
+    // GitHub builds ship only the browser packages. Keep source review archives local.
+    ...(releaseVersion || process.env.GITHUB_ACTIONS ? { zipSources: false } : {}),
     artifactTemplate: 'proxyhelper-{{version}}-{{browser}}.zip',
     sourcesTemplate: 'proxyhelper-{{version}}-sources.zip',
     // Include core, inject and tools so AMO reviewers can rebuild from source.

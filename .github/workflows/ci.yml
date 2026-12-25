@@ -4,32 +4,74 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+    outputs:
+      artifact_id:
+        value: ${{ jobs.check.outputs.artifact_id }}
+      commit:
+        value: ${{ jobs.check.outputs.commit }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.packages.outputs.artifact-id }}
+      commit: ${{ steps.meta.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
+      - name: Resolve the browser version
+        id: meta
+        env:
+          TAG: ${{ inputs.release_tag || 'v0.0.1' }}
+        run: |
+          version=$(node tools/release.ts version "$TAG")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm build
-      - run: pnpm build:firefox
+      - name: Package Chrome, Edge and Firefox
+        env:
+          PROXYHELPER_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          pnpm zip
+          node tools/release.ts verify "v$PROXYHELPER_VERSION"
       - name: Chromium end-to-end tests
         run: |
           pnpm exec playwright install --with-deps chromium --no-shell
           pnpm e2e
+      - name: Keep the three verified browser packages
+        if: inputs.release_tag != ''
+        id: packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: proxyhelper-${{ steps.meta.outputs.version }}-browsers-${{ github.run_attempt }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          # WXT writes to .output. Only the three explicitly named ZIPs are eligible.
+          include-hidden-files: true
+          path: |
+            packages/extension/.output/proxyhelper-${{ steps.meta.outputs.version }}-chrome.zip
+            packages/extension/.output/proxyhelper-${{ steps.meta.outputs.version }}-edge.zip
+            packages/extension/.output/proxyhelper-${{ steps.meta.outputs.version }}-firefox.zip
