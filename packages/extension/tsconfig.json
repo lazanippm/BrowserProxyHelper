@@ -1,0 +1,4 @@
+// The postinstall step runs wxt prepare to generate strict settings, path aliases and DOM types.
+{
+  "extends": "./.wxt/tsconfig.json"
+}

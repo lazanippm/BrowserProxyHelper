@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "ProxyHelper Spike",
+  "version": "0.0.1",
+  "description": "Minimal test extension for M0 experiments. Excluded from product builds.",
+  "background": { "service_worker": "sw.js" },
+  "permissions": [
+    "proxy",
+    "storage",
+    "unlimitedStorage",
+    "scripting",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "webRequest",
+    "webRequestAuthProvider"
+  ],
+  "host_permissions": ["<all_urls>"]
+}

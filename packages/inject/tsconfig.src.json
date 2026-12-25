@@ -1,0 +1,10 @@
+// Production code runs in the page MAIN world, with DOM access but no extension or Node APIs.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": []
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}

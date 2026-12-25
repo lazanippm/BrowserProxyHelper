@@ -1,0 +1,17 @@
+{
+  "name": "@proxyhelper/inject",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Self-contained, dependency-free time zone, language and WebRTC patches for the page MAIN world.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.src.json && tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "rolldown": "1.2.19"
+  }
+}

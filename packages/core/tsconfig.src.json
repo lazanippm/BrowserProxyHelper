@@ -1,0 +1,11 @@
+// Check production code against ECMAScript types alone.
+// References to DOM, Node or extension globals should fail at compile time.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": []
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts"]
+}

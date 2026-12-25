@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ProxyHelper identity check</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family:
+          system-ui,
+          -apple-system,
+          'Segoe UI',
+          'Microsoft YaHei',
+          sans-serif;
+        font-size: 14px;
+      }
+      body {
+        margin: 24px auto;
+        max-width: 900px;
+        padding: 0 16px;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      td,
+      th {
+        border-bottom: 1px solid #8884;
+        padding: 6px 8px;
+        text-align: left;
+        vertical-align: top;
+      }
+      td.value {
+        font-family: ui-monospace, Consolas, monospace;
+        word-break: break-all;
+      }
+      .ok {
+        color: #1a7f37;
+      }
+      .bad {
+        color: #cf222e;
+      }
+      .info {
+        color: #888;
+      }
+      #summary {
+        font-size: 16px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>ProxyHelper identity check</h1>
+    <p>
+      Compare time zone, language and WebRTC values visible to this page (Architecture, section 12).
+      Results stay in your browser. The Accept-Language check needs the ProxyHelper test server.
+    </p>
+    <p id="summary">Checking…</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Check</th>
+          <th>Value</th>
+          <th>Consistency</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p>
+      <button id="webrtc" type="button">Check WebRTC candidate addresses</button>
+      <span id="webrtc-result"></span>
+    </p>
+    <script>
+      'use strict';
+      (() => {
+        const results = { checks: [], values: {} };
+        const rows = document.getElementById('rows');
+        const add = (name, value, ok, note) => {
+          results.checks.push({ name, value, ok, note });
+          results.values[name] = value;
+          const tr = document.createElement('tr');
+          const cells = [
+            name,
+            typeof value === 'string' ? value : JSON.stringify(value),
+            ok === null ? note || '—' : ok ? 'Match' : 'Mismatch' + (note ? ' (' + note + ')' : ''),
+          ];
+          cells.forEach((text, i) => {
+            const td = document.createElement('td');
+            td.textContent = text;
+            if (i === 1) td.className = 'value';
+            if (i === 2) td.className = ok === null ? 'info' : ok ? 'ok' : 'bad';
+            tr.appendChild(td);
+          });
+          rows.appendChild(tr);
+        };
+
+        // Time zone
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        add('Intl default time zone', zone, null);
+        const now = new Date();
+        const offsetMinutes = -now.getTimezoneOffset();
+        /** Compute a reference offset in minutes with an explicit Intl time zone. */
+        const intlOffset = (t, timeZone) => {
+          const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone,
+            hourCycle: 'h23',
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: 'numeric',
+            second: 'numeric',
+          }).formatToParts(t);
+          const get = (type) => Number(parts.find((p) => p.type === type).value);
+          const wall = Date.UTC(
+            get('year'),
+            get('month') - 1,
+            get('day'),
+            get('hour'),
+            get('minute'),
+            get('second'),
+          );
+          return Math.round((wall - Math.floor(t / 1000) * 1000) / 60000);
+        };
+        add(
+          'getTimezoneOffset',
+          now.getTimezoneOffset(),
+          intlOffset(now.getTime(), zone) === offsetMinutes,
+        );
+        const sign = offsetMinutes < 0 ? '-' : '+';
+        const abs = Math.abs(offsetMinutes);
+        const gmt =
+          'GMT' +
+          sign +
+          String(Math.floor(abs / 60)).padStart(2, '0') +
+          String(abs % 60).padStart(2, '0');
+        add('Date#toString', now.toString(), now.toString().includes(gmt));
+        add('Date()', Date().slice(16), Date().includes(gmt));
+        // Compare winter and summer dates to catch daylight saving discrepancies.
+        const winter = Date.UTC(now.getUTCFullYear(), 0, 15, 12);
+        const summer = Date.UTC(now.getUTCFullYear(), 6, 15, 12);
+        add(
+          'January / July offsets',
+          [-new Date(winter).getTimezoneOffset(), -new Date(summer).getTimezoneOffset()],
+          -new Date(winter).getTimezoneOffset() === intlOffset(winter, zone) &&
+            -new Date(summer).getTimezoneOffset() === intlOffset(summer, zone),
+        );
+        const local = new Date(2026, 0, 15, 12, 0);
+        add(
+          'Local date constructor (2026-01-15 12:00)',
+          local.toISOString(),
+          Date.UTC(2026, 0, 15, 12) - local.getTime() === intlOffset(local.getTime(), zone) * 60000,
+        );
+        add(
+          'Date.parse with local ISO time',
+          Date.parse('2026-01-15T12:00'),
+          Date.parse('2026-01-15T12:00') === local.getTime(),
+        );
+        if (typeof Temporal !== 'undefined') {
+          add(
+            'Temporal.Now.timeZoneId',
+            Temporal.Now.timeZoneId(),
+            Temporal.Now.timeZoneId() === zone,
+          );
+        } else {
+          add('Temporal', 'Unsupported by this browser', null);
+        }
+
+        // Language
+        const language = navigator.language;
+        const languages = Array.from(navigator.languages || []);
+        add('navigator.language', language, languages[0] === language);
+        add('navigator.languages', languages, null);
+        const dtfLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+        const nfLocale = Intl.NumberFormat().resolvedOptions().locale;
+        const base = (tag) => tag.split('-')[0];
+        add('Intl.DateTimeFormat locale', dtfLocale, base(dtfLocale) === base(language));
+        add('Intl.NumberFormat locale', nfLocale, base(nfLocale) === base(language));
+        add(
+          '(1234.5).toLocaleString()',
+          (1234.5).toLocaleString(),
+          (1234.5).toLocaleString() === (1234.5).toLocaleString(language),
+        );
+
+        // Read a new about:blank frame synchronously.
+        const frame = document.createElement('iframe');
+        document.body.appendChild(frame);
+        const frameZone = frame.contentWindow.Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const frameLanguage = frame.contentWindow.navigator.language;
+        add(
+          'about:blank child frame',
+          [frameZone, frameLanguage],
+          frameZone === zone && frameLanguage === language,
+        );
+        frame.remove();
+
+        // ── WebRTC ──
+        add(
+          'RTCPeerConnection',
+          typeof RTCPeerConnection,
+          null,
+          typeof RTCPeerConnection === 'undefined' ? 'Hidden' : 'Available',
+        );
+
+        const asyncChecks = [];
+        // The test server echoes Accept-Language at /echo.
+        asyncChecks.push(
+          fetch('/echo', { cache: 'no-store' })
+            .then((r) => r.json())
+            .then((body) => {
+              const header = body.headers && body.headers['accept-language'];
+              add('Accept-Language', header, header ? header.split(',')[0] === language : null);
+            })
+            .catch(() => add('Accept-Language', 'Unavailable outside the test server', null)),
+        );
+        // Content scripts cannot reach workers. Expect the system values here.
+        asyncChecks.push(
+          new Promise((resolve) => {
+            try {
+              const source =
+                'postMessage([Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language])';
+              const worker = new Worker(
+                URL.createObjectURL(new Blob([source], { type: 'text/javascript' })),
+              );
+              worker.onmessage = (event) => {
+                add(
+                  'Worker (known limitation)',
+                  event.data,
+                  null,
+                  'Content scripts cannot run in workers',
+                );
+                worker.terminate();
+                resolve();
+              };
+              worker.onerror = () => resolve();
+              setTimeout(resolve, 2000);
+            } catch {
+              resolve();
+            }
+          }),
+        );
+
+        window.phCheckReady = Promise.all(asyncChecks).then(() => {
+          const failed = results.checks.filter((c) => c.ok === false);
+          results.consistent = failed.length === 0;
+          document.getElementById('summary').textContent = failed.length
+            ? 'Mismatches (' + failed.length + ') — ' + failed.map((c) => c.name).join(', ')
+            : 'All checked values agree';
+          document.getElementById('summary').className = failed.length ? 'bad' : 'ok';
+          return results;
+        });
+
+        document.getElementById('webrtc').addEventListener('click', async () => {
+          const out = document.getElementById('webrtc-result');
+          if (typeof RTCPeerConnection === 'undefined') {
+            out.textContent = 'RTCPeerConnection is unavailable';
+            return;
+          }
+          const pc = new RTCPeerConnection({
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+          });
+          const found = new Set();
+          pc.onicecandidate = (event) => {
+            if (event.candidate && event.candidate.address)
+              found.add(event.candidate.address + ' (' + event.candidate.type + ')');
+          };
+          pc.createDataChannel('ph');
+          await pc.setLocalDescription(await pc.createOffer());
+          setTimeout(() => {
+            pc.close();
+            out.textContent = found.size
+              ? Array.from(found).join('，')
+              : 'No candidates found. WebRTC may be restricted or the network may be unavailable.';
+          }, 3000);
+        });
+      })();
+    </script>
+  </body>
+</html>

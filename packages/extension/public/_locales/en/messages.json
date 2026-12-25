@@ -1,0 +1,10 @@
+{
+  "extName": { "message": "ProxyHelper" },
+  "extDescription": {
+    "message": "One-click proxy with per-domain routing. Imports Clash / Mihomo subscriptions; time zone, language and WebRTC follow the exit node."
+  },
+  "cmdToggle": { "message": "Turn the proxy on or off" },
+  "cmdCycleMode": { "message": "Cycle mode: smart → global → direct" },
+  "cmdSiteProxy": { "message": "Always proxy the current site" },
+  "cmdSiteDirect": { "message": "Always connect to the current site directly" }
+}

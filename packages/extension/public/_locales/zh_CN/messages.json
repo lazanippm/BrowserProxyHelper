@@ -1,0 +1,10 @@
+{
+  "extName": { "message": "ProxyHelper" },
+  "extDescription": {
+    "message": "一键代理 + 按域名分流，导入 Clash / Mihomo 订阅；时区、语言与 WebRTC 跟随出口节点。"
+  },
+  "cmdToggle": { "message": "开关代理" },
+  "cmdCycleMode": { "message": "切换模式：智能 → 全局 → 直连" },
+  "cmdSiteProxy": { "message": "当前网站始终代理" },
+  "cmdSiteDirect": { "message": "当前网站始终直连" }
+}

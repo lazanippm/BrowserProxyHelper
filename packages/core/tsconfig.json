@@ -1,0 +1,10 @@
+// Editor and lint configuration includes source and tests. Tests can use Node APIs.
+// tsconfig.src.json checks the runtime source separately.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src", "test"]
+}

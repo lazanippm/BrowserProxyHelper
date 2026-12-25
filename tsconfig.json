@@ -1,0 +1,10 @@
+// Root tooling and end-to-end tests. Each workspace package has its own tsconfig.
+// Tests use Chrome types when they evaluate code in the extension service worker.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": ["node", "chrome"]
+  },
+  "include": ["tests/**/*.ts", "tools/**/*.ts", "vitest.config.ts"]
+}

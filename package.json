@@ -1,0 +1,46 @@
+{
+  "name": "proxyhelper",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser proxy manager with per-domain routing and support for Clash and Mihomo profiles.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @proxyhelper/extension dev",
+    "build": "pnpm --filter @proxyhelper/extension build",
+    "build:firefox": "pnpm --filter @proxyhelper/extension build:firefox",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --if-present run typecheck && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "playwright test -c tests/e2e/playwright.config.ts --project=chromium",
+    "e2e:edge": "playwright test -c tests/e2e/playwright.config.ts --project=msedge",
+    "e2e:install": "playwright install chromium --no-shell",
+    "spike": "node spikes/run.ts",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build && pnpm build:firefox",
+    "compat": "node tools/compat.ts",
+    "zip": "pnpm --filter @proxyhelper/extension zip && pnpm --filter @proxyhelper/extension zip:firefox",
+    "icons": "node tools/icons/render.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "@types/chrome": "^0.3.7",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.15.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-vue": "^10.12.1",
+    "fast-check": "^4.11.0",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.1"
+  }
+}

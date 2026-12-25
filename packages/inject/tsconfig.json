@@ -1,0 +1,10 @@
+// Editor and lint config for sources, tests and build scripts. Node tests set TZ and create vm contexts.
+// Check production constraints separately in tsconfig.src.json.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  "include": ["src", "test", "build.ts"]
+}

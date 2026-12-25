@@ -1,0 +1,654 @@
+/*
+ * UI styles inspired by System Settings and Control Center in macOS Sonoma and Sequoia.
+ * - Semantic color variables follow the system light or dark theme.
+ * - Controls include rounded buttons, pop-up menus, text inputs, switches and segmented controls.
+ * - Each card (.ph-card) contains form or list rows (.ph-form or .ph-list), with a title (.ph-group-title) outside.
+ * Legacy names such as --ph-border, --ph-bg-soft and --ph-muted map existing components to the new palette.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Backgrounds and surfaces */
+  --ph-bg: #f5f5f7;
+  --ph-surface: #ffffff;
+  --ph-sidebar: #ebebed;
+  --ph-fill: rgba(0, 0, 0, 0.05);
+  --ph-fill-strong: rgba(0, 0, 0, 0.09);
+  --ph-control: #ffffff;
+
+  /* Text */
+  --ph-fg: #1d1d1f;
+  --ph-secondary: #6e6e73;
+  --ph-tertiary: #aeaeb2;
+
+  /* Dividers */
+  --ph-separator: rgba(0, 0, 0, 0.09);
+  --ph-control-border: rgba(0, 0, 0, 0.14);
+
+  /* System colors */
+  --ph-accent: #007aff;
+  --ph-accent-hover: #0067d6;
+  --ph-accent-fg: #ffffff;
+  --ph-accent-soft: rgba(0, 122, 255, 0.12);
+  --ph-green: #34c759;
+  --ph-orange: #ff9500;
+  --ph-red: #ff3b30;
+  --ph-yellow: #ffcc00;
+  --ph-purple: #af52de;
+  --ph-indigo: #5856d6;
+  --ph-teal: #30b0c7;
+  --ph-gray: #8e8e93;
+
+  /* Shadows and corner radii */
+  --ph-shadow-control: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 1px 1.5px rgba(0, 0, 0, 0.08);
+  --ph-shadow-raised: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.12);
+  --ph-focus: 0 0 0 3px rgba(0, 122, 255, 0.35);
+  --ph-radius: 10px;
+  --ph-radius-control: 7px;
+
+  /* Body text is 14px, with smaller sizes for secondary text, notes and labels. */
+  --ph-font-small: 12.5px;
+  --ph-font-caption: 12px;
+  --ph-font-tag: 11.5px;
+
+  /* Legacy variable aliases */
+  --ph-bg-soft: var(--ph-fill);
+  --ph-muted: var(--ph-secondary);
+  --ph-border: var(--ph-separator);
+  --ph-ok: #248a3d;
+  --ph-warn: #c27c0e;
+  --ph-danger: #e0281c;
+
+  font-family:
+    'Twemoji Country Flags',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'Segoe UI Variable Text',
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    system-ui,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.43;
+  background: var(--ph-bg);
+  color: var(--ph-fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ph-bg: #1e1e1e;
+    --ph-surface: #2b2b2d;
+    --ph-sidebar: #262628;
+    --ph-fill: rgba(255, 255, 255, 0.07);
+    --ph-fill-strong: rgba(255, 255, 255, 0.12);
+    --ph-control: #4a4a4d;
+
+    --ph-fg: #ececf1;
+    --ph-secondary: #98989f;
+    --ph-tertiary: #636368;
+
+    --ph-separator: rgba(255, 255, 255, 0.09);
+    --ph-control-border: rgba(255, 255, 255, 0.12);
+
+    --ph-accent: #0a84ff;
+    --ph-accent-hover: #3d9bff;
+    --ph-accent-soft: rgba(10, 132, 255, 0.2);
+    --ph-green: #30d158;
+    --ph-orange: #ff9f0a;
+    --ph-red: #ff453a;
+    --ph-yellow: #ffd60a;
+    --ph-purple: #bf5af2;
+    --ph-indigo: #5e5ce6;
+    --ph-teal: #40c8e0;
+    --ph-gray: #98989d;
+
+    --ph-shadow-control: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 1px 1.5px rgba(0, 0, 0, 0.3);
+    --ph-shadow-raised: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 2px 8px rgba(0, 0, 0, 0.45);
+    --ph-focus: 0 0 0 3px rgba(10, 132, 255, 0.45);
+
+    --ph-ok: #30d158;
+    --ph-warn: #ff9f0a;
+    --ph-danger: #ff453a;
+  }
+}
+
+/*
+ * Windows system fonts display flag emoji as letters such as JP. Bundle the Twemoji flag font from
+ * country-flag-emoji-polyfill for these glyphs (artwork under CC BY 4.0, see About).
+ */
+@font-face {
+  font-family: 'Twemoji Country Flags';
+  src: url('country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2') format('woff2');
+  unicode-range:
+    U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074,
+    U+E0077, U+E007F;
+  font-display: swap;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Override the system-ui font and 75% body text size Chromium applies to extension pages. */
+html body {
+  margin: 0;
+  background: var(--ph-bg);
+  font-family: inherit;
+  font-size: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--ph-accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+::selection {
+  background: var(--ph-accent-soft);
+}
+
+/* Narrow macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ph-fill-strong);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Buttons */
+
+.ph-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 14px;
+  border: none;
+  border-radius: var(--ph-radius-control);
+  background: var(--ph-control);
+  box-shadow: var(--ph-shadow-control);
+  color: var(--ph-fg);
+  cursor: default;
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color 0.12s,
+    box-shadow 0.12s;
+}
+.ph-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ph-control) 92%, var(--ph-fg));
+}
+.ph-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--ph-control) 84%, var(--ph-fg));
+}
+.ph-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--ph-shadow-control), var(--ph-focus);
+}
+.ph-btn:disabled {
+  opacity: 0.45;
+}
+.ph-btn.primary {
+  background: var(--ph-accent);
+  color: var(--ph-accent-fg);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.1),
+    0 1px 1.5px rgba(0, 0, 0, 0.12);
+}
+.ph-btn.primary:hover:not(:disabled) {
+  background: var(--ph-accent-hover);
+}
+.ph-btn.danger {
+  color: var(--ph-red);
+}
+.ph-btn.ph-small {
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: var(--ph-font-small);
+  border-radius: 6px;
+}
+/* Borderless toolbar icon button */
+.ph-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ph-secondary);
+  cursor: default;
+}
+.ph-icon-btn:hover:not(:disabled) {
+  background: var(--ph-fill);
+  color: var(--ph-fg);
+}
+.ph-icon-btn:disabled {
+  opacity: 0.45;
+}
+
+/* Text fields, pop-up menus and text areas */
+
+.ph-input,
+.ph-textarea,
+.ph-select {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--ph-control-border);
+  border-radius: var(--ph-radius-control);
+  background: var(--ph-surface);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06);
+  outline: none;
+  transition: box-shadow 0.12s;
+}
+.ph-input:focus,
+.ph-textarea:focus,
+.ph-select:focus-visible {
+  border-color: var(--ph-accent);
+  box-shadow: var(--ph-focus);
+}
+.ph-input::placeholder,
+.ph-textarea::placeholder {
+  color: var(--ph-tertiary);
+}
+.ph-select {
+  appearance: none;
+  padding-right: 30px;
+  background-color: var(--ph-control);
+  /* Up and down arrows for macOS-style pop-up menus */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14' viewBox='0 0 10 14'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  box-shadow: var(--ph-shadow-control);
+  border-color: transparent;
+}
+.ph-select:hover {
+  background-color: color-mix(in srgb, var(--ph-control) 94%, var(--ph-fg));
+}
+.ph-textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 8px 10px;
+  font-family:
+    'Twemoji Country Flags', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+/* Render all checkboxes as macOS-style switches. */
+
+input[type='checkbox'] {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 21px;
+  margin: 0;
+  border-radius: 11px;
+  background: var(--ph-fill-strong);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  cursor: default;
+  transition: background-color 0.18s;
+}
+input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.18s;
+}
+input[type='checkbox']:checked {
+  background: var(--ph-accent);
+}
+input[type='checkbox']:checked::after {
+  transform: translateX(15px);
+}
+input[type='checkbox']:focus-visible {
+  outline: none;
+  box-shadow: var(--ph-focus);
+}
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+}
+
+/* Segmented controls */
+
+.ph-segmented {
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  background: var(--ph-fill);
+}
+.ph-segmented > button {
+  flex: 1;
+  min-height: 26px;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ph-fg);
+  cursor: default;
+  white-space: nowrap;
+  transition: background-color 0.15s;
+}
+.ph-segmented > button:hover:not(:disabled):not(.active) {
+  background: var(--ph-fill);
+}
+.ph-segmented > button.active {
+  background: var(--ph-control);
+  box-shadow: var(--ph-shadow-control);
+  font-weight: 600;
+}
+.ph-segmented > button:disabled {
+  opacity: 0.5;
+}
+
+/* Grouped cards and rows */
+
+.ph-card {
+  margin: 0 0 22px;
+  padding: 14px 16px;
+  border-radius: var(--ph-radius);
+  background: var(--ph-surface);
+  box-shadow: 0 0 0 0.5px var(--ph-separator);
+}
+.ph-card > :first-child {
+  margin-top: 0;
+}
+.ph-card > :last-child {
+  margin-bottom: 0;
+}
+/* Small heading in the first row of a card */
+.ph-card > h3:first-child {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+/* Place group titles outside the card, as in System Settings. */
+.ph-group-title {
+  margin: 0 0 8px 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ph-footnote {
+  margin: -14px 4px 22px;
+  font-size: var(--ph-font-caption);
+  color: var(--ph-secondary);
+}
+
+/* Put labels on the left and controls on the right. Stack wide fields such as text areas. */
+.ph-form {
+  padding: 0;
+}
+.ph-form > label,
+.ph-form > .ph-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 48px;
+  margin: 0 16px;
+  padding: 10px 0;
+  border-top: 0.5px solid var(--ph-separator);
+}
+.ph-form > label:first-child,
+.ph-form > .ph-row:first-child {
+  border-top: none;
+}
+.ph-form > label > span:first-child,
+.ph-form > .ph-row > .label {
+  flex: 1;
+  min-width: 0;
+}
+.ph-form > label > .ph-select,
+.ph-form > label > .ph-input {
+  flex: 0 1 320px;
+  min-width: 150px;
+}
+/* Place the switch on the right even in legacy markup that puts it before the label. */
+.ph-form > label.check {
+  flex-direction: row-reverse;
+}
+.ph-form > label.check > span {
+  flex: 1;
+}
+.ph-form > label:has(textarea),
+.ph-form > label.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.ph-form > .actions,
+.ph-form > div:last-child:has(> .ph-btn) {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 0.5px solid var(--ph-separator);
+}
+
+/* One item per list row */
+.ph-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ph-list > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 8px 0;
+  border-top: 0.5px solid var(--ph-separator);
+}
+.ph-list > li:first-child {
+  border-top: none;
+}
+
+/* Widgets */
+
+.ph-muted {
+  color: var(--ph-secondary);
+}
+.ph-small {
+  font-size: var(--ph-font-small);
+}
+.ph-tag {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--ph-fill);
+  color: var(--ph-secondary);
+  font-size: var(--ph-font-tag);
+  line-height: 19px;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.ph-tag.accent {
+  background: var(--ph-accent-soft);
+  color: var(--ph-accent);
+}
+
+/* Rounded banners use icons and color to convey severity. */
+.ph-banner {
+  position: relative;
+  margin: 8px 0;
+  padding: 9px 12px 9px 36px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ph-orange) 12%, var(--ph-surface));
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ph-banner::before {
+  content: '!';
+  position: absolute;
+  left: 12px;
+  top: 10.5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ph-orange);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.ph-banner.error {
+  background: color-mix(in srgb, var(--ph-red) 11%, var(--ph-surface));
+}
+.ph-banner.error::before {
+  background: var(--ph-red);
+}
+.ph-banner.info {
+  background: color-mix(in srgb, var(--ph-accent) 10%, var(--ph-surface));
+}
+.ph-banner.info::before {
+  content: 'i';
+  background: var(--ph-accent);
+  font-family: Georgia, serif;
+  font-style: italic;
+}
+
+.delay-good {
+  color: var(--ph-ok);
+}
+.delay-fair {
+  color: var(--ph-warn);
+}
+.delay-bad {
+  color: var(--ph-danger);
+}
+.delay-none {
+  color: var(--ph-secondary);
+}
+
+/* Flags and node names */
+
+.ph-flag {
+  display: inline-block;
+  flex: none;
+  width: 1.3em;
+  font-family:
+    'Twemoji Country Flags', 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  font-size: 1.12em;
+  line-height: 1;
+  text-align: center;
+}
+.ph-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+.ph-node-icon {
+  display: inline-flex;
+  justify-content: center;
+  flex: none;
+  width: 1.45em;
+  color: var(--ph-tertiary);
+}
+.ph-node-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Make the entire popup tile clickable, with the icon above its title and description. */
+
+.ph-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px 12px 11px;
+  border-radius: 12px;
+  background: var(--ph-surface);
+  box-shadow: 0 0 0 0.5px var(--ph-separator);
+  color: var(--ph-fg);
+  text-decoration: none;
+  transition: background-color 0.12s;
+}
+a.ph-tile:hover {
+  text-decoration: none;
+  background: color-mix(in srgb, var(--ph-surface) 94%, var(--ph-fg));
+}
+.ph-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 28px;
+  margin-bottom: 4px;
+}
+.ph-tile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ph-accent);
+  color: #fff;
+}
+.ph-tile-icon.green {
+  background: var(--ph-green);
+}
+.ph-tile-icon.off {
+  background: var(--ph-fill-strong);
+  color: var(--ph-secondary);
+}
+.ph-tile-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-tile-meta {
+  font-size: var(--ph-font-caption);
+  color: var(--ph-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

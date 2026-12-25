@@ -1,0 +1,12 @@
+node_modules/
+.output/
+.wxt/
+dist/
+coverage/
+test-results/
+playwright-report/
+spikes/.cache/
+pnpm-lock.yaml
+LICENSE
+# Keep manually formatted Markdown tables intact.
+*.md
