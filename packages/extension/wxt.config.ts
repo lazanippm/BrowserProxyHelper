@@ -74,6 +74,7 @@ export default defineConfig({
       'playwright-report/**',
       '.git/**',
       '.claude/**',
+      'AGENTS.md',
     ],
   },
   hooks: {

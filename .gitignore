@@ -94,6 +94,7 @@ Thumbs.db
 /.claude/
 /CLAUDE.md
 /.codex/
+/AGENTS.md
 .vscode/*
 !.vscode/extensions.json
 .idea/
