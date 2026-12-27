@@ -37,7 +37,7 @@
 - `chrome.proxy` 只能把请求交给浏览器认识的代理，扩展里的 JS / WASM 无法插在中间做加解密；
 - WebSocket / WebTransport 只能和支持它们的服务端通信，网页的普通流量不会经过它们。
 
-本项目里其他可能用到 WASM 的地方（mrs 规则集的 zstd 解压、geosite / MMDB 解析、正则引擎）都有纯 JS 方案，所以不引入 WASM（[ADR-001](../DECISIONS.md#adr-001)）。
+其他可能用到 WASM 的地方都有纯 JS 方案：mrs 规则集的 zstd 解压已用 JS 实现，geosite / MMDB 解析和正则引擎也可以用 JS，所以不引入 WASM（[ADR-001](../DECISIONS.md#adr-001)、[ADR-028](../DECISIONS.md#adr-028)）。
 
 ### 1.4 更好的办法（不破坏“纯扩展”）
 
@@ -126,6 +126,26 @@ x-proxyhelper:              # mihomo 忽略此段
     when: proxied           # proxied | always | never
 ```
 
+### 2.1 SwitchyOmega 与 ZeroOmega 的备份
+
+“导入本地配置”也能读取 SwitchyOmega 2 和 ZeroOmega 的备份文件（`OmegaOptions.bak`），并转换成普通的 Clash YAML，见 [ADR-025](../DECISIONS.md#adr-025)。
+
+| 备份中的内容 | 转换结果 |
+|---|---|
+| 代理服务器情景模式 | 一个节点，包含用户名和密码。如果为不同协议设置了不同的服务器，规则使用 HTTPS 网站对应的那一个。SOCKS4 没有对应类型 |
+| 自动切换模式 | 单独的一份配置。被其他自动切换模式引用的，会在引用处展开 |
+| 虚情景模式 | `select` 策略组，默认选中它原来的目标 |
+| 域名通配符 | `DOMAIN`、`DOMAIN-SUFFIX` 或 `DOMAIN-WILDCARD`。`*.example.com` 包含 `example.com`，`**.example.com` 不包含。`192.168.*` 这样的地址变成 `IP-CIDR` |
+| 域名正则、IP、域名层级 | `DOMAIN-REGEX`，以及带 `no-resolve` 的 `IP-CIDR` |
+| 关键字 | 只匹配 80 端口的 `DOMAIN-KEYWORD`，因为原条件不作用于 HTTPS |
+| 网址通配符 | 没有限定路径时可以转换，如 `*://*.example.com/*`；协议会变成端口条件 |
+| 网址正则、时间、星期 | 不导入，但会列出来，并在配置的原位置留下注释 |
+| 规则列表（AutoProxy 或 SwitchyOmega 格式） | 使用备份里保存的内容，之后不再更新。GFW 列表换成会自动更新的 `GEOSITE,gfw` |
+| 不代理的地址列表 | `x-proxyhelper.bypass`，只保留所有在用代理都有的条目。这里的 `*.example.com` 包含 `example.com` |
+| PAC 情景模式 | 不转换。对应的策略组会先拦截它的网站，直到你选择出口 |
+
+界面设置、快捷键和同步选项不会导入。
+
 ---
 
 ## 3. 兼容矩阵
@@ -164,7 +184,7 @@ x-proxyhelper:              # mihomo 忽略此段
 |---|---|---|---|
 | `name`、`type`、`port` | ✅ | ✅ |  |
 | `server` | ✅ | ✅ | IPv6 地址输出时自动加方括号 |
-| `username`、`password` | ⚠️ | ✅ | Chromium：http / https 支持；代理要按标准回 407，浏览器才会发送；Firefox：http / https / socks5 均支持，连接时直接带上（[ADR-023](../DECISIONS.md#adr-023)） |
+| `username`、`password` | ⚠️ | ✅ | Chromium：http / https 支持；代理要按标准回 407，浏览器才会发送；Firefox：http / https / socks5 均支持，连接时直接带上（[ADR-023](../DECISIONS.md#adr-023)）。`server` 和 `port` 都相同的节点同一时间只能用一个账号（[ADR-026](../DECISIONS.md#adr-026)） |
 | `tls` | ✅ | ✅ | 仅对 http 有意义 |
 | `skip-cert-verify`、`name-cert-verify`、`sni`、`fingerprint` | ⏭ | ⏭ | 浏览器自己校验代理证书 |
 | `headers` | ⏭ | ⏭ | 无法给 CONNECT 加自定义头 |
@@ -186,7 +206,7 @@ x-proxyhelper:              # mihomo 忽略此段
 | `proxies`、`use`、`include-all`、`include-all-proxies`、`include-all-providers`、`exclude-type`、`interval`、`lazy`、`timeout`、`tolerance`、`default-selected` | ✅ | ✅ |  |
 | `filter`、`exclude-filter` | ✅ | ✅ | Go 正则转 JS（如开头的 `(?i)`）；支持用反引号分隔多条 |
 | `url` | ⚠️ | ✅ | Chromium 上测速必须用 http://，https:// 会自动换成同主机同路径的 http 地址 |
-| `expected-status` | ✅ | ✅ | 语法同 mihomo（`200/302`、`400-503`） |
+| `expected-status` | ✅ | ✅ | 语法同 mihomo（`200/302`、`400-503`）；未填写时，`generate_204` 地址必须返回 204 |
 | `empty-fallback` | ⚠️ | ⚠️ | 过滤后为空时遵循；因浏览器不支持而为空时默认阻断（[ADR-007](../DECISIONS.md#adr-007)） |
 | `strategy` | ⚠️ | ⚠️ | 见 load-balance |
 | `max-failed-times` | ⏳ | ⏳ |  |
@@ -237,8 +257,8 @@ x-proxyhelper:              # mihomo 忽略此段
 | `type: inline`、`format: yaml / text`、`url / interval / header / size-limit` | ✅ | ✅ |  |
 | `type: file` | ⚠️ | ⚠️ | 扩展没有文件路径：改为“从本地文件导入”，内容存进扩展 |
 | `behavior: domain / ipcidr / classical` | ✅ | ✅ | classical 中不支持的规则跳过并提示 |
-| `format: mrs` | ⏳ | ⏳ | 需要 zstd 解压，纯 JS 可实现 |
-| `proxy` | ⚠️ | ⚠️ | 下载跟随当前路由，不强制走指定出口 |
+| `format: mrs` | ✅ | ✅ | 域名列表和 IP 段列表，与 mihomo 一致 |
+| `proxy` | ⚠️ | ⚠️ | 下载遵循当前路由。仅符合条件的 HTTP 规则列表在连接失败时可通过主策略组重试。详见 [ADR-027](../DECISIONS.md#adr-027)。 |
 | `path / path-in-bundle` | ⏭ | ⏭ |  |
 
 ### 3.8 代理集合 `proxy-providers`（即订阅）
@@ -261,7 +281,10 @@ x-proxyhelper:              # mihomo 忽略此段
 | `http://user:pass@host:port#名称` | ✅ | `type: http` |
 | `https://…` | ✅ | `type: http` + `tls: true` |
 | `socks5://…`、`socks://…`（含 v2rayN 的 Base64 用户信息写法） | ✅ | `type: socks5` |
-| `ss://`、`ssr://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`hy2://`、`tuic://` | ⏳ | 解析成 mihomo 结构并保留（不可用），便于整体导出给 mihomo |
+| `ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://`、`hy2://`、`tuic://`、`anytls://` | ✅ 仅供导出 | 账号、TLS、Reality、传输层和插件设置都转换成 mihomo 字段；这些节点在浏览器里仍不可用。传输层支持 TCP、WebSocket、HTTP upgrade、HTTP/2、gRPC 和 XHTTP，插件支持 simple-obfs 和 v2ray-plugin。没有对应项的设置（例如 mKCP、QUIC）会列在诊断信息中 |
+| `ssr://` | ❌ | 目前无法识别 |
+
+2026-12-26 实测：mihomo 1.19.36 加载了由 16 条这类链接导出的配置，并逐一连通同一台电脑上的另一个 mihomo。脱敏导出会隐藏密钥，所以其中如果有 WireGuard 节点，mihomo 会拒绝加载。
 
 ### 3.10 补充说明
 
@@ -296,12 +319,13 @@ x-proxyhelper:              # mihomo 忽略此段
 | 彻底关闭 WebRTC | 否（只能限制 IP 策略） | `peerConnectionEnabled` |
 | WebRTC 是否走代理决策 | 受 IP 策略约束 | 不经过 `proxy.onRequest`，必须靠隐私策略 |
 | MAIN world 注入 | `scripting`（Chrome 102+） | `scripting`（Firefox 128+） |
-| 实际出口可见性 | webRequest 只给首跳 IP | `proxyInfo` 精确 |
-| 代理认证 | 等代理回 407 后由 `onAuthRequired` + `asyncBlocking` 提供（`webRequestAuthProvider` 权限） | 连接时直接带上：http / https 写 `proxyAuthorizationHeader`，SOCKS5 写用户名密码（[ADR-023](../DECISIONS.md#adr-023)）；代理仍回 407 时由 `onAuthRequired` + `blocking`（返回 Promise）提供 |
+| 实际出口可见性 | webRequest 只给首跳 IP，日志只显示按规则得出的路线 | `proxyInfo` 精确；实际出口与路线不同时（例如故障切换后），日志和弹窗会写明 |
+| 代理认证 | 等代理回 407 后由 `onAuthRequired` + `asyncBlocking` 提供（`webRequestAuthProvider` 权限） | 第一次请求就带上，访问 http 和 https 网站都一样（[ADR-023](../DECISIONS.md#adr-023)）；代理仍回 407 时由 `onAuthRequired` + `blocking`（返回 Promise）提供 |
 | 扩展启动瞬间的请求 | PAC 在浏览器重启后仍然生效 | 等第一次下发完成再决定（不会悄悄直连） |
 | 订阅下载的 User-Agent | DNR 会话规则改写（[ADR-017](../DECISIONS.md#adr-017)） | 直接写在请求头里 |
-| 身份补丁覆盖 `about:blank` 等继承来源的 frame | ✅（`matchOriginAsFallback`） | ❌ |
-| 端到端测试 | 本机 Edge / CI Chromium 全部通过 | 只有单元测试（适配器的路由转换与 runtime 共用部分）；Firefox 冒烟 e2e 尚未建立 |
+| 身份补丁覆盖 `about:blank` 等继承来源的 frame | ✅（`matchOriginAsFallback`） | ✅（同左，已在 Firefox 162 验证） |
+| 网站访问权限受限时 | 路由照常，网页看到真实身份 | 没有权限的网站绕过扩展直接连接，弹窗和工具栏角标会提示 |
+| 端到端测试 | 本机 Edge / CI Chromium 全部通过 | 单元测试，加本机冒烟测试（`pnpm e2e:firefox`，最近一次用 Firefox 162.0.2）；CI 尚未运行 |
 
 ---
 
@@ -322,6 +346,7 @@ x-proxyhelper:              # mihomo 忽略此段
 | 请求头 `Accept-Language` | — | ✅ | DNR 动态规则，带 q 值（`ja-JP,ja;q=0.9`）；扩展自己的请求不改 |
 | `document.lastModified` | ✅ | — | |
 | 同源 iframe、`about:blank` / `srcdoc` 等继承来源的 frame | ✅ | ✅ | `allFrames` + `matchOriginAsFallback`；同源 frame 互相借用 `toString` 也看到原生外观 |
+| 页面还没加载完的 frame 和弹出窗口 | ✅ | ✅ | 由打开它的页面先装好补丁（[ADR-029](../DECISIONS.md#adr-029)）；通过 `window[0]` 或名称读取时不生效 |
 | Dedicated / Shared / Service Worker | ❌ | ❌ | 内容脚本进不去 Worker，读到的是真实值（已知限制） |
 | WebRTC 本地地址 | — | — | 经代理时 `webRTCIPHandlingPolicy = disable_non_proxied_udp`；可选隐藏 `RTCPeerConnection` 等 API |
 

@@ -4,13 +4,13 @@
  * - Resolve from a binding, node name, exit IP lookup or fallback, in order (core/identity/resolve.ts).
  * - In auto mode, spoof only when this extension controls the proxy and traffic goes through it.
  * - Re-register only on change and record the time so older tabs can show a reload prompt.
- * - The global identity excludes listed sites and domains explicitly routed directly (ADR-011).
+ * - The global identity excludes listed sites and domains explicitly routed directly (ADR-011, identity-scope.ts).
  */
 import {
   acceptLanguage,
+  fnv1a,
+  hostOf,
   INJECT_LANGUAGES,
-  isAsciiDomain,
-  normalizeHost,
   probeUrl,
   resolveIdentity,
   type Identity,
@@ -21,6 +21,7 @@ import type { PlatformPorts } from '../platform/ports.ts';
 import type { ExitLookupRecord, IdentityRecord } from '../storage/schema.ts';
 import type { Store } from '../storage/store.ts';
 import type { Engine, EngineState } from './engine.ts';
+import { identityScope, seesIdentity, type IdentityScopePlan } from './identity-scope.ts';
 import { exitVia } from './views.ts';
 import { msg } from '../i18n/messages.ts';
 
@@ -28,14 +29,12 @@ import { msg } from '../i18n/messages.ts';
 export const LOOKUP_URL = 'http://ip-api.com/json/?fields=status,message,countryCode,timezone';
 const LOOKUP_TTL = 24 * 3600_000;
 const LOOKUP_RETRY = 10 * 60_000;
-/** Maximum number of excluded domains. Each requires two match patterns. */
-const MAX_EXCLUDED = 200;
 
 export interface IdentityPlan {
   identity: Identity;
   config: IdentityConfig;
   acceptLanguage: string | null;
-  excludedDomains: string[];
+  scope: IdentityScopePlan;
   problems: string[];
 }
 
@@ -54,25 +53,6 @@ function canonicalLocale(tag: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Include excluded domains and explicit direct rules. Site rules and overrides take precedence. */
-function excludedDomains(state: EngineState): string[] {
-  const out = new Set<string>();
-  const add = (domain: string) => {
-    const host = normalizeHost(domain.replace(/^\*?\.?/, ''));
-    if (host && isAsciiDomain(host) && out.size < MAX_EXCLUDED) out.add(host);
-  };
-  for (const domain of state.settings.identity.exclude) add(domain);
-  const rules = [...state.compiled.meta.rules].sort(
-    (a, b) => Number(a.origin === 'config') - Number(b.origin === 'config'),
-  );
-  for (const rule of rules) {
-    if (rule.target !== 'DIRECT' || rule.skip) continue;
-    const [type, value] = rule.raw.split(',');
-    if ((type === 'DOMAIN' || type === 'DOMAIN-SUFFIX') && value) add(value);
-  }
-  return [...out];
 }
 
 export function lookupKey(state: EngineState, exit: string): string {
@@ -131,13 +111,9 @@ export function planIdentity(
     identity,
     config,
     acceptLanguage: settings.acceptLanguage && locales.length ? acceptLanguage(locales) : null,
-    excludedDomains: excludedDomains(state),
+    scope: identityScope(state),
     problems,
   };
-}
-
-function matchPatterns(domains: string[]): string[] {
-  return domains.flatMap((d) => [`*://${d}/*`, `*://*.${d}/*`]);
 }
 
 export class IdentityService {
@@ -145,8 +121,9 @@ export class IdentityService {
   private firstSync = true;
   private plan: IdentityPlan | null = null;
   private record: IdentityRecord | undefined;
-  private applyError: string | undefined;
-  private readonly loadedAt = new Map<number, number>();
+
+  /** Last page load in each tab. `covered` tells whether the site was in the identity scope, if known. */
+  private readonly loads = new Map<number, { time: number; host: string; covered?: boolean }>();
   private readonly lookupsInFlight = new Set<string>();
 
   constructor(
@@ -157,9 +134,13 @@ export class IdentityService {
   ) {
     // Track the last main document load in each tab to determine whether it needs a reload.
     ports.requests.onRequest((event) => {
-      if (event.type === 'main_frame' && event.outcome === 'completed') {
-        this.loadedAt.set(event.tabId, event.time);
-      }
+      if (event.type !== 'main_frame' || event.outcome !== 'completed') return;
+      const host = hostOf(event.url);
+      this.loads.set(event.tabId, {
+        time: event.time,
+        host,
+        ...(this.plan ? { covered: seesIdentity(this.plan.scope, host) } : {}),
+      });
     });
   }
 
@@ -182,21 +163,34 @@ export class IdentityService {
 
     const inject = Boolean(plan.config.timezone || plan.config.locales || plan.config.hideWebRtc);
     const files = inject ? scriptFiles(plan.config) : [];
-    const excludeMatches = matchPatterns(plan.excludedDomains);
-    const key = JSON.stringify([files, excludeMatches, plan.acceptLanguage, plan.excludedDomains]);
+    const { scope } = plan;
+    const input = JSON.stringify([files, scope, plan.acceptLanguage, state.siteAccess]);
+    const key = `${fnv1a(input)}:${input.length}`;
     // Extension updates clear registered scripts, so always apply them once at startup.
     if (!this.firstSync && this.record?.key === key) return;
     this.firstSync = false;
 
+    let { config, acceptLanguage } = plan;
+    let error: string | undefined;
     try {
-      await this.ports.scripts.setIdentityScripts(inject ? { files, excludeMatches } : null);
-      await this.ports.headers.setAcceptLanguage(plan.acceptLanguage, plan.excludedDomains);
-      this.applyError = undefined;
-    } catch (error) {
-      this.applyError = error instanceof Error ? error.message : String(error);
+      await this.ports.scripts.setIdentityScripts(inject ? { files, scope } : null);
+      await this.ports.headers.setAcceptLanguage(acceptLanguage, scope);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      // Turn off both parts. Real page values next to a spoofed header would make the user stand out.
+      config = {};
+      acceptLanguage = null;
+      await this.ports.scripts.setIdentityScripts(null).catch(() => undefined);
+      await this.ports.headers.setAcceptLanguage(null, scope).catch(() => undefined);
     }
 
-    const values = JSON.stringify([plan.config, plan.acceptLanguage]);
+    // Sites that remain accessible keep the identity next to their proxy. Do not claim it for all the others.
+    if (state.siteAccess !== 'all') {
+      config = {};
+      acceptLanguage = null;
+    }
+
+    const values = JSON.stringify([config, acceptLanguage]);
     const previous = this.record;
     const previousValues = previous
       ? JSON.stringify([
@@ -209,15 +203,18 @@ export class IdentityService {
         ])
       : JSON.stringify([{}, null]);
     const record: IdentityRecord = {
-      key,
-      acceptLanguage: plan.acceptLanguage,
-      hideWebRtc: plan.config.hideWebRtc === true,
+      // Leave the key empty after a failure so the next update tries again.
+      key: error === undefined ? key : '',
+      acceptLanguage,
+      hideWebRtc: config.hideWebRtc === true,
       changedAt: values === previousValues && previous ? previous.changedAt : this.ports.now(),
     };
-    if (plan.config.timezone) record.timezone = plan.config.timezone;
-    if (plan.config.locales) record.locales = plan.config.locales;
-    if (this.applyError) record.error = this.applyError;
+    if (config.timezone) record.timezone = config.timezone;
+    if (config.locales) record.locales = config.locales;
+    if (error !== undefined) record.error = error;
     this.record = record;
+    // Pages read the identity again after each event, so repeating an unchanged failure would never end.
+    if (JSON.stringify(record) === JSON.stringify(previous)) return;
     await this.store.setIdentityRecord(record);
     this.emit();
   }
@@ -235,7 +232,9 @@ export class IdentityService {
     const cached = (await this.store.getLookups())[key];
     const now = this.ports.now();
     const fresh = cached && now - cached.at < (cached.error ? LOOKUP_RETRY : LOOKUP_TTL);
-    if (!fresh && !this.lookupsInFlight.has(key)) void this.runLookup(key, token);
+    // A lookup that bypasses the exit would return the user's own location.
+    if (!fresh && !state.applyError && !this.lookupsInFlight.has(key))
+      void this.runLookup(key, token);
     return cached ?? null;
   }
 
@@ -247,7 +246,7 @@ export class IdentityService {
         probeUrl(LOOKUP_URL, token, this.ports.now()),
         {
           timeoutMs: 10_000,
-          maxChars: 10_000,
+          maxSize: 10_000,
         },
       );
       const body = JSON.parse(response.text) as {
@@ -281,7 +280,7 @@ export class IdentityService {
     const via = exitVia(state);
     const exit = via[via.length - 1];
     const token = exit ? state.compiled.meta.probeTokens[exit] : undefined;
-    if (exit && token) await this.runLookup(lookupKey(state, exit), token);
+    if (exit && token && !state.applyError) await this.runLookup(lookupKey(state, exit), token);
   }
 
   // UI
@@ -295,10 +294,15 @@ export class IdentityService {
     const via = exitVia(state);
     const exit = via[via.length - 1];
     const lookupRecord = exit ? (await this.store.getLookups())[lookupKey(state, exit)] : undefined;
-    const loaded = tabId === undefined ? undefined : this.loadedAt.get(tabId);
+    const load = tabId === undefined ? undefined : this.loads.get(tabId);
     const injected = Boolean(
       record?.timezone || record?.locales || record?.hideWebRtc || record?.acceptLanguage,
     );
+    // A new rule or mode can move a site between the real values and the exit identity.
+    const moved =
+      injected &&
+      load?.covered !== undefined &&
+      load.covered !== seesIdentity(plan.scope, load.host);
 
     const problems = [...plan.problems];
     if (record?.error) problems.push(msg('identity.applyFailed', { error: record.error }));
@@ -334,9 +338,11 @@ export class IdentityService {
               changedAt: record.changedAt,
             }
           : null,
-      reloadNeeded: Boolean(record && loaded !== undefined && loaded < record.changedAt),
+      siteAccess: state.siteAccess,
+      reloadNeeded: moved || Boolean(record && load && load.time < record.changedAt),
       problems,
-      excluded: plan.excludedDomains,
+      excluded: plan.scope.excluded.length + plan.scope.exactExcluded.length,
+      omitted: plan.scope.omitted,
       lookup,
       webrtc: {
         supported: webrtc !== null,

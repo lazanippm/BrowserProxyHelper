@@ -155,7 +155,10 @@ export const GROUP_FIELDS: Record<string, Capability> = {
   lazy: { level: 'full' },
   timeout: { level: 'full' },
   tolerance: { level: 'full' },
-  'expected-status': { level: 'full', note: 'Uses mihomo syntax such as `200/302` and `400-503`.' },
+  'expected-status': {
+    level: 'full',
+    note: 'Uses mihomo syntax such as `200/302` and `400-503`. When omitted, `generate_204` URLs must return 204.',
+  },
   'default-selected': { level: 'full' },
   'empty-fallback': {
     level: 'partial',
@@ -309,14 +312,11 @@ export const RULE_PROVIDER_FIELDS: Record<string, Capability> = {
     note: 'Skips unsupported classical rules and reports them.',
   },
   'format: yaml / text': { level: 'full' },
-  'format: mrs': {
-    level: 'planned',
-    note: 'Requires Zstandard decompression, which can run in JavaScript.',
-  },
+  'format: mrs': { level: 'full', note: 'Domain and address lists, as in mihomo.' },
   'url / interval / header / size-limit': { level: 'full' },
   proxy: {
     level: 'partial',
-    note: 'Downloads follow current routing and cannot force a specific outbound.',
+    note: 'Downloads follow current routing. Only eligible plain HTTP rule lists can retry through the primary group after a connection failure. See ADR-027.',
   },
   'path / path-in-bundle': { level: 'ignored' },
 };
@@ -384,9 +384,7 @@ export function proxyUsability(proxy: ProxyBase, platform: Platform): ProxyUsabi
   if (hasAuth && platform === 'chromium') {
     return {
       usable: false,
-      reason: coreMessage(
-        'Chromium does not support SOCKS5 username and password authentication (S5)',
-      ),
+      reason: coreMessage('Chromium does not support SOCKS5 username and password authentication'),
     };
   }
   return { usable: true, kind: 'SOCKS5', server, port };

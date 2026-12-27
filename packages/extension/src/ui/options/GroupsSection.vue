@@ -16,9 +16,11 @@ const groups = computed(
     <div v-for="group in groups" :key="group.name" class="ph-card">
       <GroupPanel
         :group="group"
+        :order="status!.nodeOrder"
         :busy="busy === `test:${group.name}`"
         @select="(proxy) => act('select', () => rpc('selectProxy', { group: group.name, proxy }))"
         @test="act(`test:${group.name}`, () => rpc('testGroup', { group: group.name }))"
+        @order="(order) => act('order', () => rpc('setNodeOrder', { order }))"
       />
     </div>
   </section>

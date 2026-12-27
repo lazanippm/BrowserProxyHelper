@@ -3,14 +3,22 @@
  */
 import {
   AUTO_GROUP,
+  explainUrl,
   isBuiltinOutbound,
   recognizeRegion,
   type EffectiveConfig,
   type HealthRecord,
   type Platform,
 } from '@proxyhelper/core';
-import type { GroupView, MemberView, ProfileDetail, StatusView } from '../messaging/contract.ts';
+import type {
+  GroupView,
+  MemberView,
+  ProfileDetail,
+  RouteView,
+  StatusView,
+} from '../messaging/contract.ts';
 import type { EngineState } from './engine.ts';
+import type { ProviderService } from './providers.ts';
 import { msg } from '../i18n/messages.ts';
 
 const regionCache = new Map<string, string | null>();
@@ -43,6 +51,7 @@ function memberView(
       usable: proxy.usable,
       origin: proxy.origin,
     };
+    if (proxy.manualName !== undefined) view.manualName = proxy.manualName;
     if (proxy.reason) view.reason = proxy.reason;
     const region = regionOf(name);
     if (region) view.region = region;
@@ -51,6 +60,7 @@ function memberView(
       view.delay = record.delay;
       view.alive = record.alive;
       view.testedAt = record.testedAt;
+      if (record.failure !== undefined) view.failure = record.failure;
     }
     return view;
   }
@@ -85,6 +95,22 @@ export function groupViews(
   });
 }
 
+/** Trace a URL to its exit. Private windows can be set to ignore the routing table. */
+export function routeView(state: EngineState, url: string, incognito = false): RouteView {
+  const route = explainUrl(state.compiled.table, state.compiled.meta, url);
+  if (!incognito || state.privateWindows !== 'direct') return route;
+  return {
+    ...route,
+    kind: 'private',
+    ruleIndex: null,
+    rule: null,
+    origin: null,
+    target: null,
+    via: ['DIRECT'],
+    pac: 'DIRECT',
+  };
+}
+
 /**
  * List exit names for identity and WebRTC only when this extension controls the proxy and the mode is not direct.
  */
@@ -101,7 +127,7 @@ export function exitVia(
 export function statusView(
   state: EngineState,
   health: Record<string, HealthRecord>,
-  downloading: string[],
+  { downloading, failures }: Pick<ProviderService, 'downloading' | 'failures'>,
   platform: Platform,
 ): StatusView {
   const { settings, profile, effective, compiled, diagnostics } = state;
@@ -119,6 +145,8 @@ export function statusView(
     preset: settings.preset,
     platform,
     control: state.control,
+    siteAccess: state.siteAccess,
+    privateWindows: state.privateWindows,
     profile: profile
       ? {
           id: profile.id,
@@ -131,6 +159,7 @@ export function statusView(
       : { id: null, name: msg('profile.default'), kind: 'default' },
     primaryGroup: effective.settings.primaryGroup,
     groups: groupViews(state, health),
+    nodeOrder: settings.nodeOrder,
     counts: {
       errors: diagnostics.filter((d) => d.level === 'error').length,
       warnings: diagnostics.filter((d) => d.level === 'warn').length,
@@ -142,6 +171,8 @@ export function statusView(
     lastApply: { at: state.appliedAt },
     exit,
   };
+  const missingReason = compiled.meta.missingRuleSets.map((name) => failures[name]).find(Boolean);
+  if (missingReason) view.missingReason = missingReason;
   if (state.applyError) view.lastApply.error = state.applyError;
   const exitRegion = exit ? regionOf(exit) : undefined;
   if (exitRegion) view.exitRegion = exitRegion;

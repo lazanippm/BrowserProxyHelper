@@ -1,7 +1,7 @@
 // M3 covers profile import, routing rules, proxy selection, site overrides, latency tests, global mode and shutdown.
 // The local origin in tests/e2e/servers identifies each route by its source address. All traffic stays on loopback.
 import type { Page } from '@playwright/test';
-import { CREDENTIALS, PORTS } from './servers/index.ts';
+import { BINARY_RULE_SET, CREDENTIALS, OTHER_LOGIN, PORTS } from './servers/index.ts';
 import { expect, test, type RpcCaller } from './fixtures.ts';
 
 const PROFILE = `
@@ -44,6 +44,103 @@ test('Routing rules use the authenticated HTTPS proxy, connect directly or block
     /ERR_PROXY_CONNECTION_FAILED/,
   );
   expect(network.httpsAuth.stats.challenges).toBeGreaterThan(0);
+  await page.close();
+});
+
+test('Proxies with one address sign in as the selected one, and the popup says when that must wait', async ({
+  context,
+  extensionId,
+  rpc,
+  network,
+}) => {
+  const node = (name: string, { username, password }: typeof CREDENTIALS | typeof OTHER_LOGIN) =>
+    `  - { name: ${name}, type: http, server: 127.0.0.1, port: ${PORTS.httpAuth}, username: ${username}, password: ${password} }`;
+  const text = `
+proxies:
+${node('First', CREDENTIALS)}
+${node('Second', OTHER_LOGIN)}
+proxy-groups:
+  - { name: PROXY, type: select, proxies: [First, Second] }
+rules: ['MATCH,PROXY']
+`;
+  await rpc('addLocalProfile', { name: 'Gateway', text });
+  const page = await context.newPage();
+  expect(await routeOf(page, 'www.site.test')).toBe('http-auth');
+  expect(network.httpAuth.stats.users.get(page.url())).toBe(CREDENTIALS.username);
+
+  // Chromium keeps the login of an address. An extension can neither change nor clear it.
+  await rpc('selectProxy', { group: 'PROXY', proxy: 'Second' });
+  expect(await routeOf(page, 'www.site.test')).toBe('http-auth');
+  expect(network.httpAuth.stats.users.get(page.url())).toBe(CREDENTIALS.username);
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  const warning = popup.getByTestId('keeps-login');
+  await expect(warning).toContainText('“Second” is not in use yet');
+  await rpc('selectProxy', { group: 'PROXY', proxy: 'First' });
+  await expect(warning).toHaveCount(0);
+  await popup.close();
+  await page.close();
+});
+
+test('A rule list that is only reachable through the proxy still loads, and a missing one can be retried', async ({
+  context,
+  extensionId,
+  rpc,
+  network,
+}) => {
+  const list = '/geo/geosite/gfw.list';
+  network.origin.pages.set(list, { body: '+.listed.test\n', contentType: 'text/plain' });
+  network.origin.blocked.add(list);
+  const profile = (name: string, path: string) => ({
+    name,
+    text: `
+proxies:
+  - { name: A, type: http, server: 127.0.0.1, port: ${PORTS.httpA} }
+proxy-groups:
+  - { name: PROXY, type: select, proxies: [A] }
+rules: ['GEOSITE,${name},PROXY', 'MATCH,DIRECT']
+x-proxyhelper: { geodata: { base-url: 'http://lists.test:${PORTS.origin}${path}' } }
+`,
+  });
+  await rpc('addLocalProfile', profile('gfw', '/geo'));
+  const page = await context.newPage();
+  await expect.poll(() => routeOf(page, 'www.listed.test')).toBe('http-a');
+  // The way around ends with the download.
+  await expect.poll(() => routeOf(page, 'lists.test')).toBe('direct');
+
+  const late = '/late/geosite/other.list';
+  network.origin.pages.set(late, { status: 404, body: '' });
+  const { id } = await rpc<{ id: string }>('addLocalProfile', profile('other', '/late'));
+  await rpc('setActiveProfile', { id });
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  const missing = popup.getByTestId('missing-lists');
+  await expect(missing).toContainText('geosite:other');
+  await expect(missing).toContainText('HTTP 404');
+  expect(await routeOf(page, 'www.late.test')).toBe('direct');
+  network.origin.pages.set(late, { body: '+.late.test\n' });
+  await missing.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => routeOf(page, 'www.late.test')).toBe('http-a');
+  await expect(missing).toHaveCount(0);
+  await popup.close();
+  await page.close();
+});
+
+test('A binary rule set from Mihomo selects the route', async ({ context, rpc, network }) => {
+  network.origin.pages.set('/shop.mrs', { body: BINARY_RULE_SET });
+  const text = `
+proxies:
+  - { name: A, type: http, server: 127.0.0.1, port: ${PORTS.httpA} }
+proxy-groups:
+  - { name: PROXY, type: select, proxies: [A] }
+rule-providers:
+  shop: { type: http, behavior: domain, format: mrs, url: 'http://lists.test:${PORTS.origin}/shop.mrs' }
+rules: ['RULE-SET,shop,PROXY', 'MATCH,DIRECT']
+`;
+  await rpc('addLocalProfile', { name: 'Binary', text });
+  const page = await context.newPage();
+  await expect.poll(() => routeOf(page, 'www.shop.test')).toBe('http-a');
+  expect(await routeOf(page, 'www.other.test')).toBe('direct');
   await page.close();
 });
 

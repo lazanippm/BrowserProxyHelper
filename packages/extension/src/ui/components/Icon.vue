@@ -18,6 +18,7 @@ export type IconName =
   | 'about'
   | 'power'
   | 'bolt'
+  | 'sort'
   | 'check'
   | 'globe'
   | 'search'
@@ -43,6 +44,7 @@ const PATHS: Record<IconName, string> = {
   about: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 11v6 M12 7.5h.01',
   power: 'M12 3v8 M6.5 6.5a8 8 0 1 0 11 0',
   bolt: 'M13 2 4.5 13.5H12l-1 8.5 8.5-11.5H12z',
+  sort: 'M4 6h16 M4 12h10 M4 18h5',
   check: 'M5 12.5l4.5 4.5L19 7',
   globe:
     'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M3 12h18 M12 3c2.8 2.6 2.8 15.4 0 18 M12 3c-2.8 2.6-2.8 15.4 0 18',

@@ -71,6 +71,7 @@ packages/
     i18n/         language selection and shared messages
 tools/            build scripts, compatibility checks and local check page
 tests/e2e/        Playwright launchers and loopback test servers
+tests/firefox/    smoke suite for an installed Firefox
 spikes/           independent browser experiments outside product builds
 docs/             design, compatibility and developer guides
 ```
@@ -221,7 +222,7 @@ In [S1](SPIKES.md), the PAC for `geosite:cn` and `geoip:cn` measured 1.93 MB. A 
 
 The compiler assigns a probe token to each proxy. A request such as `http://www.gstatic.com/generate_204?__ph_probe=<token>` routes through that proxy without changing the installed PAC. Chromium converts configured HTTPS probe URLs to HTTP so PAC can read the token. Firefox sees the full URL and can use HTTPS.
 
-The background times each fetch, applies `timeout` and `expected-status`, and records health in session storage. The health service runs up to eight probes concurrently. Selection logic applies latency tolerance and respects group order. Manual updates take effect immediately. Automatic updates are spaced at least 60 seconds apart, with the existing failover list handling intervening connection failures.
+The background times each fetch, applies `timeout` and `expected-status`, and records health in session storage. Browsers send HTTP probes to the proxy itself, so its own 403 would look like an answer from the test site. Without `expected-status`, `generate_204` URLs must therefore return 204. The health service runs up to eight probes concurrently. Selection logic applies latency tolerance and respects group order. Manual updates take effect immediately. Automatic updates are spaced at least 60 seconds apart, with the existing failover list handling intervening connection failures.
 
 [S2](SPIKES.md) covered HTTP, authenticated HTTP and HTTPS, and SOCKS5. All 25 concurrent requests used their assigned routes. Reusing browser proxy connections may make repeated measurements lower than those from mihomo. See [ADR-006](DECISIONS.md#adr-006).
 
@@ -232,10 +233,11 @@ The background times each fetch, applies `timeout` and `expected-status`, and re
 | Port | Chromium | Firefox |
 | --- | --- | --- |
 | `ProxyDriver` | Apply and release PAC through `proxy.settings` and observe control changes. | Route each request through `proxy.onRequest` and convert the result to `ProxyInfo`. |
-| `AuthPort` | Answer `onAuthRequired` with `asyncBlocking` and guard against repeated challenges. | Prefetch HTTP, HTTPS and SOCKS5 credentials for connection setup. Handle later 407 responses through a blocking listener. |
+| `AuthPort` | Answer `onAuthRequired` with `asyncBlocking` and guard against repeated challenges. Leave challenges of proxies that are not in the profile to the browser and to other extensions. | Authorize only requests the driver routed through the reported endpoint. Apply the same check to later 407 challenges. Release pending request IDs and credentials when disabled. |
+| `SiteAccessPort` | Report whether the user limits the extension to some websites. | Same. `proxy.onRequest` skips the other sites, so the engine reports an error. |
 | `HttpPort` | Temporarily set subscription User-Agent via DNR session rules. | Set the header on the request directly. |
 | `PrivacyPort` | Read, set and clear `webRTCIPHandlingPolicy`. | Use the shared privacy adapter with supported browser values. |
-| `ScriptPort` | Register ordered MAIN-world scripts, including inherited origins where supported. | Register scripts on Firefox 128+ without `matchOriginAsFallback`. |
+| `ScriptPort` | Register ordered MAIN-world scripts, including inherited origins. | Same, on Firefox 128+. |
 | `HeaderPort` | Apply dynamic DNR rules to the relevant resource types. | Adapt the resource type list to Firefox. |
 | `RequestObserver` | Observe completion and errors for HTTP, HTTPS and WebSocket tab requests. | Use the shared passive observer. |
 | Storage, messaging and UI ports | Wrap storage, IndexedDB, locks, runtime messages, alarms, actions, tabs, commands and menus. | Share implementations where browser semantics permit. |
@@ -249,16 +251,25 @@ Extension-initiated requests for profiles, probes and exit lookups must allow pr
 | Component | Responsibility |
 | --- | --- |
 | `ProfileService` | Import and manage profiles. Refresh subscriptions on demand or when due. Detect formats, parse subscription usage and expiration, and collect diagnostics. |
-| `ProviderService` | Fetch rule and proxy providers, normalize data and read cached content from IndexedDB. |
+| `ProviderService` | Fetch rule and proxy providers, normalize data and read cached content from IndexedDB. After a failure, have the engine route the host through the proxy and try once more. See [ADR-027](DECISIONS.md#adr-027). |
+| `BackupService` | Write all user data to one file, check and restore such a file, and undo the last restore. |
 | `Engine` | Combine settings, sources, overrides, provider data, selections and health. Serialize builds, coalesce pending requests and apply changed routing. Readers wait for the active build. |
 | `HealthService` | Probe group members, update session health and trigger selection changes when warranted. |
-| `ProxyAuthTracker` | Record challenges, missing credentials, rejections and warm-up outcomes by endpoint. Prefetches do not count as challenges. |
+| `ProxyAuthTracker` | Record challenges, missing credentials, rejections, warm-up outcomes and the login that the browser holds by endpoint. [`logins.ts`](../packages/extension/src/background/logins.ts) picks one login per address. See [ADR-026](DECISIONS.md#adr-026). |
 | `IdentityService` | Determine the current exit identity, synchronize content scripts and headers, and track which tabs need a reload. |
 | `WebRtcGuard` | Reconcile privacy policy with routing state and browser control. |
-| `RequestLog` | Keep recent tab requests in a bounded in-memory log. Save the route at request time when state is available. Attach failure hints using routing and authentication history. |
-| Site rules, commands and badges | Use `tldts` to obtain registrable domains, save shortcuts in the overlay, and refresh status on changes. |
+| `RequestLog` | Keep recent tab requests in a bounded in-memory log. Save the route at request time when state is available, and none while ProxyHelper is off or cannot set the proxy. Attach failure hints using routing and authentication history. On Firefox, name the exit in use if it differs from the route. |
+| Site rules, commands and badges | Use `tldts` to obtain registrable domains, save shortcuts in the overlay or for this browser session, and refresh status on changes. |
 
 On startup, register RPC, authentication, request, command, proxy-control, privacy and alarm handlers. Schedule profile, health and provider checks. Initialize storage and run pending migrations before consuming settings. Rebuild the routing table, compare the applied fingerprint and check ownership before changing browser settings. A disabled extension releases its own settings. If another extension has control, expose the conflict to the UI.
+
+The interface calls a profile active only after the browser has accepted its routing table. The settings name it earlier.
+
+A value of the wrong type in a profile affects only its own entry. If processing still throws an error, the engine blocks all sites and says so, because neither the previous routes nor direct connections are what the user chose. Direct mode, the switch and other profiles keep working.
+
+The browser reports a failing PAC script separately from the change that caused it. The engine keeps the first such error and shows it until a later routing table is applied or routing is turned off, since rebuilding an unchanged table proves nothing.
+
+In private windows, the extension works only if the user allows it there. Without that permission, these windows connect as if it were not installed, with the actual identity. With it, the `incognito` setting decides between the same routing and direct connections.
 
 After a routing change, notify the UI, update the badge, synchronize identity and WebRTC, and warm the authentication cache when the routing fingerprint changes. An authenticated proxy can otherwise trigger a prompt on requests hidden from extensions, including browser-managed pages. [Compatibility §7](COMPAT.md#7-proxy-errors-and-hints) describes failure hints.
 
@@ -267,9 +278,11 @@ After a routing change, notify the UI, update the badge, synchronize identity an
 | Location | Keys or contents | Lifetime |
 | --- | --- | --- |
 | `storage.local` | `schema`, `settings`, `profiles`, `overlay` and `selections` | Persistent configuration, metadata and user choices |
+| `storage.local` | `manual-names` and `overlay.manualRuleBindings` | Per-profile aliases and the custom rules that must follow a manual proxy after a name collision. Schema v2 adds bindings only when needed. |
 | `storage.local` | `applied`, `identity` and `identity-lookups` | Applied routing and identity records, plus the exit lookup cache |
+| `storage.local` | `replaced` | What the last restore replaced, for 24 hours. See [ADR-024](DECISIONS.md#adr-024) |
 | IndexedDB `proxyhelper`, store `blobs` | `source:`, `ruleset:` and `proxyset:` prefixes | Original profile text and normalized provider content |
-| `storage.session` | Health records and authentication history | Survives worker eviction, clears when the browser restarts |
+| `storage.session` | Health records, authentication history and temporary site rules | Survives worker eviction, clears on browser restart. Restore clears temporary rules. Undo can recover them in the same session for up to 24 hours. |
 | Worker memory | Compiled routing state and up to 1,000 recent requests | Rebuilt or discarded when the worker stops |
 
 Typed storage helpers apply defaults. Web Locks serialize migrations and read-modify-write operations. Increment `STORAGE_VERSION` for schema changes and add one migration per version with a focused test. Large provider downloads justify `unlimitedStorage`.
@@ -306,13 +319,17 @@ Region defaults live in `core/src/identity/regions.ts`. Bindings can override th
 
 One identity applies across pages at a time. Time zone and language overrides start disabled. Automatic mode requires a proxied exit under the extension’s control. Direct mode, loss of proxy control or disabling the extension removes the automatic override. WebRTC protection has an independent policy.
 
-The exclusion list covers up to 200 domains, including explicit direct `DOMAIN` and `DOMAIN-SUFFIX` rules. It includes `challenges.cloudflare.com` by default. A request taking a direct route can otherwise share the global identity. Per-site identities would require synchronous route selection before page scripts execute. See [ADR-011](DECISIONS.md#adr-011).
+Excluded sites keep their real values. The user's list always applies and includes `challenges.cloudflare.com` by default. Domains named in `DOMAIN` and `DOMAIN-SUFFIX` rules and in the bypass list are added while the router sends them directly, up to 2,000 in total. The router accounts for modes, earlier rules and group selections. A proxied domain below an excluded one gets its own script registration and header rule.
+
+An exact `DOMAIN` or bypass entry affects only that host. Its children still follow the applicable suffix or default route. Scripts use exact match patterns for these exceptions. Because the browser's `requestDomains` filter includes descendants, header rules also check the number of labels in the URL host. Hosts of equal depth share a rule. Drop invalid names before building match patterns. The browser rejects the entire script registration for one invalid pattern, which would expose the real values to every site. Requests that go direct because of rule sets, `GEOSITE` or other rule types still share the global identity. Per-site identities would require synchronous route selection before page scripts execute. See [ADR-011](DECISIONS.md#adr-011).
 
 ### 10.3 Delivering configuration before page scripts run
 
 The WXT build hook invokes `tools/inject-assets.ts` to generate tiny scripts for supported time zones, language tags and flags, plus a zone index. The build and background service share filenames through `packages/inject/src/files.ts`. Validate the selected zone against `zones.json` and report unsupported values.
 
-Register one ordered sequence in the MAIN world at `document_start` for all frames. `boot.js` creates a temporary variable. The selected files write individual values, and `apply.js` reads the config, removes the variable and installs the patches. This avoids a delayed background message, DOM storage or web-accessible resources. Chromium can include frames with inherited origins. The Firefox adapter omits `matchOriginAsFallback`.
+Register one ordered sequence in the MAIN world at `document_start` for all frames. `boot.js` creates a temporary variable. The selected files write individual values, and `apply.js` reads the config, removes the variable and installs the patches. This avoids a delayed background message, DOM storage or web-accessible resources. `matchOriginAsFallback` includes frames with inherited origins.
+
+Content scripts come too late for the empty window that a frame or popup has until its page loads. The page that receives this window installs the same patches in it first. See `inject/src/frames.ts` and [ADR-029](DECISIONS.md#adr-029).
 
 When values change, replace the registration for future documents. Compare each tab’s latest main-document load time with the identity change time to prompt for reloads. Settings can reload existing web pages. See [S3](SPIKES.md), [ADR-009](DECISIONS.md#adr-009) and [ADR-020](DECISIONS.md#adr-020).
 
@@ -351,13 +368,13 @@ Hiding WebRTC constructors in the page is a separate, opt-in feature. It can bre
 
 ### 10.7 Known limitations
 
-Content scripts cannot patch dedicated, shared or service workers. Those contexts may expose the original time zone and language. Pages can detect modifications through stack traces or other observations. Existing pages must reload before they receive an updated identity. See [Compatibility §6](COMPAT.md#6-browser-identity).
+Content scripts cannot patch dedicated, shared or service workers. Those contexts may expose the original time zone and language. So does a frame that has not loaded yet, if the page reads it as `window[0]` or by its name. Pages can detect modifications through stack traces or other observations. Existing pages must reload before they receive an updated identity. See [Compatibility §6](COMPAT.md#6-browser-identity).
 
 ## 11. Security and privacy
 
 ProxyHelper has no analytics pipeline. Network activity includes configured subscriptions and rule providers, latency and authentication probes, and optional exit location lookups. See the [privacy notice](PRIVACY.md) for destinations and controls.
 
-Treat profile text, subscription links, credentials, request logs and exports as private. Request URLs may contain query parameters. Logs stay in worker memory. YAML export offers optional redaction. The export control starts unchecked, and the redaction routine covers selected proxy fields and proxy-provider URLs. Review nested values, URL credentials and rule-provider links before sharing an export.
+Treat profile text, subscription links, credentials, request logs and exports as private. Request URLs may contain query parameters. Logs stay in worker memory. YAML export offers optional redaction, which starts unchecked. `packages/core/src/export/redact.ts` walks the whole document. It masks fields with secret names, non-standard headers, listener users, and the credentials, private paths and queries of any URL, including links in names. Servers, names and rules stay readable. A secret stored under an unrecognized field name can remain, so review an export before sharing it.
 
 Treat subscription text as untrusted input. Bound download size and YAML alias expansion. Check unsupported or expensive regular expression features when translating Go patterns to JavaScript. Serialize routing data with `JSON.stringify`, separate it from runtime source, and never evaluate subscription text as code.
 
@@ -376,6 +393,10 @@ Treat subscription text as untrusted input. Bound download size and YAML alias e
 
 The [manifest configuration](../packages/extension/wxt.config.ts) selects permissions per browser. The default design requires neither `userScripts` nor `debugger`.
 
+Users can withdraw `<all_urls>` or limit it to some sites at any time. Chromium keeps routing through PAC, but identity scripts and headers stop on the other sites. Firefox stops calling `proxy.onRequest` for them, so they connect directly. Check the grant on every build, listen for changes, never claim an identity that does not apply, and offer `permissions.request` in the options page.
+
+Firefox adds `upgrade-insecure-requests` to the default policy of Manifest V3 extensions. The manifest sets the Chromium default instead because subscriptions, latency tests and exit lookups can use HTTP.
+
 ## 12. Test strategy
 
 | Layer | What to verify |
@@ -390,6 +411,8 @@ The [manifest configuration](../packages/extension/wxt.config.ts) selects permis
 The recorded zone tests cover transition boundaries from 1900 through 2040 and random samples across a 15-zone matrix, including Lord Howe, Chatham, São Paulo, Casablanca and Dublin. A separate current-year comparison covered all 418 zones in the test runtime. [ADR-021](DECISIONS.md#adr-021) documents historical display-name differences.
 
 For end-to-end tests, `tests/e2e/servers` starts a local origin and HTTP, HTTPS and SOCKS5 proxies. Browser host resolver rules send test domains to loopback. Each proxy forwards from a distinct `127.0.0.x` source address, allowing the origin to identify the observed route. Use test domains in URLs because Chromium bypasses proxies for literal loopback hosts by default. CI uses Playwright Chromium. Edge uses CDP as described in [ADR-016](DECISIONS.md#adr-016).
+
+`tests/firefox` runs a smaller suite against the same servers in an installed Firefox. Playwright cannot load extensions into Firefox, so `firefox.ts` drives it over WebDriver BiDi. Run `pnpm build:firefox` and `pnpm e2e:firefox`, and set `FIREFOX_BIN` if Firefox is not in its default location.
 
 ## 13. Extending the project
 

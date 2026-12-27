@@ -34,32 +34,30 @@ export function base64ToBytes(text: string): Uint8Array | null {
   return out.subarray(0, index);
 }
 
-/** Decode UTF-8 bytes to a string and replace invalid sequences with U+FFFD. */
+/** Decode UTF-8 bytes to a string. Invalid sequences become U+FFFD, as TextDecoder does it. */
 export function utf8Decode(bytes: Uint8Array): string {
   let out = '';
-  let i = 0;
-  while (i < bytes.length) {
-    const b0 = bytes[i]!;
-    let code = 0xfffd;
-    let size = 1;
-    if (b0 < 0x80) {
-      code = b0;
-    } else if (b0 >= 0xc2 && b0 < 0xe0 && i + 1 < bytes.length) {
-      code = ((b0 & 0x1f) << 6) | (bytes[i + 1]! & 0x3f);
-      size = 2;
-    } else if (b0 >= 0xe0 && b0 < 0xf0 && i + 2 < bytes.length) {
-      code = ((b0 & 0x0f) << 12) | ((bytes[i + 1]! & 0x3f) << 6) | (bytes[i + 2]! & 0x3f);
-      size = 3;
-    } else if (b0 >= 0xf0 && b0 < 0xf5 && i + 3 < bytes.length) {
-      code =
-        ((b0 & 0x07) << 18) |
-        ((bytes[i + 1]! & 0x3f) << 12) |
-        ((bytes[i + 2]! & 0x3f) << 6) |
-        (bytes[i + 3]! & 0x3f);
-      size = 4;
+  for (let i = 0; i < bytes.length;) {
+    const first = bytes[i++]!;
+    /** Bytes that must follow, or -1 if no sequence starts with this one. */
+    let missing = -1;
+    if (first < 0x80) missing = 0;
+    else if (first >= 0xc2 && first < 0xe0) missing = 1;
+    else if (first >= 0xe0 && first < 0xf0) missing = 2;
+    else if (first >= 0xf0 && first < 0xf5) missing = 3;
+    let code = missing > 0 ? first & (0x3f >> missing) : first;
+    // The second byte excludes overlong forms, surrogates and values above U+10FFFF.
+    let min = first === 0xe0 ? 0xa0 : first === 0xf0 ? 0x90 : 0x80;
+    let max = first === 0xed ? 0x9f : first === 0xf4 ? 0x8f : 0xbf;
+    for (; missing > 0; missing--) {
+      const next = bytes[i] ?? 0;
+      if (next < min || next > max) break;
+      code = (code << 6) | (next & 0x3f);
+      min = 0x80;
+      max = 0xbf;
+      i++;
     }
-    out += String.fromCodePoint(code);
-    i += size;
+    out += missing === 0 ? String.fromCodePoint(code) : '\ufffd';
   }
   return out;
 }

@@ -6,6 +6,7 @@ import { createHttp, headerUserAgent } from '../shared/http.ts';
 import { createHeaderPort, createPrivacyPort, createScriptPort } from '../shared/identity.ts';
 import { getExtensionVersion } from '../shared/manifest.ts';
 import { broadcast, runtimeTransport } from '../shared/runtime-transport.ts';
+import { createSiteAccess } from '../shared/site-access.ts';
 import { createLocks, indexedDbBlobs, storageArea } from '../shared/storage.ts';
 import { createFirefoxAuth, createFirefoxProxyDriver } from './proxy.ts';
 
@@ -40,16 +41,16 @@ export function createFirefoxPlatform(): PlatformPorts {
     blobs: indexedDbBlobs,
     locks: createLocks(),
     proxy: createFirefoxProxyDriver(auth),
+    siteAccess: createSiteAccess(),
     auth,
     scheduler: createScheduler(),
     action: createAction(),
     tabs: createTabs(),
     http: createHttp(headerUserAgent),
-    requests: createRequestObserver(),
+    requests: createRequestObserver(true),
     commands: createCommands(),
     menus: createMenus(),
-    // Firefox lacks matchOriginAsFallback, so frames inheriting an origin (e.g. about:blank) are excluded (COMPAT §6).
-    scripts: createScriptPort({ matchOriginAsFallback: false }),
+    scripts: createScriptPort(),
     headers: createHeaderPort([
       ...RESOURCE_TYPES,
     ] as unknown as Browser.declarativeNetRequest.ResourceType[]),

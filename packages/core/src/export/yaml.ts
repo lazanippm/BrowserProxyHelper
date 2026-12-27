@@ -2,46 +2,24 @@
  * Export YAML that mihomo can load, optionally merging the overlay and masking credentials (COMPAT §2).
  */
 import { stringify } from 'yaml';
-import type { MihomoConfig, ProxyBase } from '../model/types.ts';
-import { isPlainObject } from '../parse/yaml.ts';
-import { GLOBAL_GROUP, type Overlay } from '../resolve/index.ts';
-
-const SECRET_FIELDS = new Set([
-  'password',
-  'username',
-  'uuid',
-  'auth',
-  'auth-str',
-  'auth_str',
-  'private-key',
-  'pre-shared-key',
-  'psk',
-  'token',
-  'obfs-password',
-]);
-
-export const REDACTED = '******';
+import type { MihomoConfig } from '../model/types.ts';
+import { isRuleComment } from '../parse/rule.ts';
+import { resolveConfig, siteRuleLine, type Overlay } from '../resolve/index.ts';
+import { PRESET_AUTO_NAME } from '../resolve/names.ts';
+import { autoGroupMembers } from '../resolve/presets.ts';
+import { redactConfig } from './redact.ts';
 
 export interface ExportOptions {
   /** Merge manual proxies, custom rules and site rules before exporting. */
   overlay?: Overlay;
   /** Primary group for site rules and manual proxies. */
   primaryGroup?: string | null;
-  /** Mask passwords, UUIDs and tokens in subscription paths. */
+  /** Resolved names in overlay order, including collisions with downloaded provider entries. */
+  manualNames?: readonly string[];
+  /** The config comes from buildPresetConfig, so its automatic group also tests manual proxies. */
+  generated?: boolean;
+  /** Mask credentials, tokens and private links throughout the file. See redact.ts. */
   redact?: boolean;
-}
-
-function redactUrl(url: string): string {
-  const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i.exec(url);
-  return m ? `${m[1]}/${REDACTED}` : REDACTED;
-}
-
-function redactProxy(proxy: ProxyBase): ProxyBase {
-  const out: ProxyBase = { ...proxy };
-  for (const key of Object.keys(out)) {
-    if (SECRET_FIELDS.has(key) && out[key] !== undefined && out[key] !== '') out[key] = REDACTED;
-  }
-  return out;
 }
 
 /** Merge the overlay without modifying the original config. */
@@ -49,27 +27,35 @@ export function mergeOverlay(
   config: MihomoConfig,
   overlay: Overlay,
   primaryGroup: string | null,
+  generated = false,
+  manualNames?: readonly string[],
 ): MihomoConfig {
   const out: MihomoConfig = structuredCloneConfig(config);
   const manual = overlay.proxies ?? [];
   if (manual.length) {
-    const existing = new Set((out.proxies ?? []).map((p) => p.name));
-    const added = manual.filter((p) => !existing.has(p.name));
+    // Keep provider names reserved when promoting manual entries to top-level proxies.
+    // Standalone exports can resolve inline providers. Name assignment is platform-independent.
+    const addedNames =
+      manualNames?.length === manual.length
+        ? [...manualNames]
+        : resolveConfig({ config, overlay, platform: 'chromium' }).value.manualNames;
+    const added = manual.map((proxy, index) => ({ ...proxy, name: addedNames[index]! }));
     out.proxies = [...(out.proxies ?? []), ...added];
-    if (primaryGroup) {
-      out['proxy-groups'] = (out['proxy-groups'] ?? []).map((group) =>
-        group.name === primaryGroup
-          ? { ...group, proxies: [...added.map((p) => p.name), ...(group.proxies ?? [])] }
-          : group,
-      );
-    }
+    out['proxy-groups'] = (out['proxy-groups'] ?? []).map((group) => {
+      if (group.name === primaryGroup) {
+        const others = (group.proxies ?? []).filter((name) => !addedNames.includes(name));
+        return { ...group, proxies: [...addedNames, ...others] };
+      }
+      if (generated && group.name === PRESET_AUTO_NAME) {
+        return { ...group, proxies: autoGroupMembers(group.proxies ?? [], addedNames) };
+      }
+      return group;
+    });
   }
-  const target = primaryGroup ?? GLOBAL_GROUP;
-  const siteRules = (overlay.siteRules ?? []).map(
-    (site) =>
-      `DOMAIN-SUFFIX,${site.domain},${site.action === 'proxy' ? target : site.action === 'direct' ? 'DIRECT' : 'REJECT'}`,
-  );
-  const extraRules = [...siteRules, ...(overlay.rules ?? [])];
+  const extraRules = [
+    ...(overlay.siteRules ?? []).map((site) => siteRuleLine(site, primaryGroup)),
+    ...(overlay.rules ?? []).filter((line) => !isRuleComment(line)),
+  ];
   if (extraRules.length) out.rules = [...extraRules, ...(out.rules ?? [])];
   return out;
 }
@@ -79,27 +65,17 @@ function structuredCloneConfig(config: MihomoConfig): MihomoConfig {
 }
 
 export function exportConfigYaml(config: MihomoConfig, options: ExportOptions = {}): string {
-  let out = options.overlay
-    ? mergeOverlay(config, options.overlay, options.primaryGroup ?? null)
+  const merged = options.overlay
+    ? mergeOverlay(
+        config,
+        options.overlay,
+        options.primaryGroup ?? null,
+        options.generated,
+        options.manualNames,
+      )
     : structuredCloneConfig(config);
-  if (options.redact) {
-    out = {
-      ...out,
-      proxies: (out.proxies ?? []).map(redactProxy),
-    };
-    for (const key of ['proxy-providers', 'rule-providers'] as const) {
-      const providers = out[key];
-      if (!isPlainObject(providers)) continue;
-      for (const provider of Object.values(providers)) {
-        if (
-          isPlainObject(provider) &&
-          typeof provider.url === 'string' &&
-          key === 'proxy-providers'
-        ) {
-          provider.url = redactUrl(provider.url);
-        }
-      }
-    }
-  }
-  return stringify(out, { lineWidth: 0, aliasDuplicateObjects: false });
+  return stringify(options.redact ? redactConfig(merged) : merged, {
+    lineWidth: 0,
+    aliasDuplicateObjects: false,
+  });
 }

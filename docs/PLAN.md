@@ -53,7 +53,8 @@ The identity layer selects settings from explicit bindings, node names, optional
 - [x] Provide English defaults, Simplified Chinese translations, browser-language selection and localized diagnostics.
 - [x] Generate the [compatibility matrix](COMPAT.md) from the capability registry.
 - [x] Maintain the [user guide](USER-GUIDE.md), [privacy policy](PRIVACY.md), [submission notes](STORE.md) and icon sources.
-- [ ] Exercise authenticated SOCKS5 and the Firefox extension in a real Firefox smoke suite using `web-ext`.
+- [x] Exercise authenticated SOCKS5 and the Firefox extension in a real Firefox smoke suite (`pnpm e2e:firefox`).
+- [ ] Run the Firefox smoke suite in CI.
 - [ ] Produce store screenshots with demonstration data.
 
 ## Backlog

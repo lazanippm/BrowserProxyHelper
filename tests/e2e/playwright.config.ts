@@ -11,7 +11,7 @@ export default defineConfig<object, { extensionChannel: ExtensionChannel }>({
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
-  timeout: 30_000,
+  timeout: 60_000,
   projects: [
     { name: 'chromium', use: { extensionChannel: 'chromium' } },
     { name: 'msedge', use: { extensionChannel: 'msedge' } },

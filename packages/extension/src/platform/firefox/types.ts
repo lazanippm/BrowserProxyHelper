@@ -20,6 +20,19 @@ export interface AuthDetails {
   challenger?: { host: string; port: number };
 }
 
+export interface HttpHeader {
+  name: string;
+  value?: string;
+  binaryValue?: number[];
+}
+
+export interface SendHeadersDetails {
+  requestId: string;
+  requestHeaders?: HttpHeader[];
+  /** The proxy this connection uses. Absent on direct connections. */
+  proxyInfo?: { type: string; host: string; port: number } | null;
+}
+
 export type AuthResponse = {
   cancel?: boolean;
   authCredentials?: { username: string; password: string };
@@ -38,6 +51,9 @@ export interface FirefoxApi {
     onError: Event<(error: Error) => void>;
   };
   webRequest: {
+    onBeforeSendHeaders: Event<
+      (details: SendHeadersDetails) => { requestHeaders?: HttpHeader[] } | undefined
+    >;
     onAuthRequired: Event<(details: AuthDetails) => AuthResponse | Promise<AuthResponse>>;
   };
 }

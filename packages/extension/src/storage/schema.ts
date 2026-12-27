@@ -3,7 +3,7 @@
  */
 import type {
   Mode,
-  Overlay,
+  Overlay as CoreOverlay,
   PresetId,
   ProxyBase,
   SiteRule,
@@ -12,7 +12,7 @@ import type {
 } from '@proxyhelper/core';
 import { DEFAULT_LANGUAGE, type LanguagePreference } from '../i18n/language.ts';
 
-export const STORAGE_VERSION = 1;
+export const STORAGE_VERSION = 2;
 
 export const DEFAULT_SUBSCRIPTION_UA = 'clash.meta';
 export const DEFAULT_GEODATA_BASE = 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo';
@@ -86,6 +86,8 @@ export interface Settings {
   autoTest: boolean;
   /** Request logging. */
   requestLog: boolean;
+  /** Order of the nodes in lists. This never changes the routing. */
+  nodeOrder: 'profile' | 'latency';
   /** Private windows follow regular windows (same) or always connect directly (direct). */
   incognito: 'same' | 'direct';
   identity: IdentitySettings;
@@ -104,6 +106,7 @@ export const DEFAULT_SETTINGS: Settings = {
   subscriptionUserAgent: DEFAULT_SUBSCRIPTION_UA,
   autoTest: true,
   requestLog: true,
+  nodeOrder: 'profile',
   incognito: 'same',
   identity: DEFAULT_IDENTITY,
   webrtc: DEFAULT_WEBRTC,
@@ -127,12 +130,40 @@ export interface ProfileMeta {
   userinfo?: SubscriptionUserinfo;
 }
 
-export type { Overlay, ProxyBase, SiteRule };
+export type { ProxyBase, SiteRule };
+
+export interface Overlay extends CoreOverlay {
+  /** Profile key → unchanged custom rule text → original manual proxy name. Only needed after an alias changes. */
+  manualRuleBindings?: Record<string, Record<string, string>>;
+}
+
+/** A site rule and whether it ends with the browser session. */
+export interface ScopedSiteRule extends SiteRule {
+  temporary: boolean;
+}
 
 /** Selected member by profile ID (or "default") and group name. */
 export type Selections = Record<string, Record<string, string>>;
 
+/** Names of manual proxies by profile ID. A profile with a proxy of the same name gives the manual one an alias. */
+export type ManualNames = Record<string, Record<string, string>>;
+
 export const DEFAULT_PROFILE_KEY = 'default';
+
+/** Everything the user entered or chose. Logs, measurements and downloaded lists are not part of it. */
+export interface UserData {
+  settings: Partial<Settings>;
+  profiles: ProfileMeta[];
+  overlay: Overlay;
+  selections: Selections;
+  manualNames: ManualNames;
+}
+
+/** Data that a restored backup replaced, kept for a while so the user can go back. */
+export interface ReplacedData {
+  at: number;
+  data: UserData;
+}
 
 /** Keys in storage.local. */
 export const KEYS = {
@@ -141,6 +172,8 @@ export const KEYS = {
   profiles: 'profiles',
   overlay: 'overlay',
   selections: 'selections',
+  manualNames: 'manual-names',
+  replaced: 'replaced',
   applied: 'applied',
   identity: 'identity',
   identityLookups: 'identity-lookups',
@@ -156,6 +189,12 @@ export const BLOB = {
 /** Downloaded rule set or proxy list. */
 export interface StoredProvider<T> {
   fetchedAt: number;
+  /** Versions up to 1.0 did not store the address. */
+  url?: string;
+  /** Distinguish custom request headers without copying credentials into the download cache. */
+  headerId?: string;
+  /** Never reuse a rule list after the same URL changes format. */
+  format?: 'text' | 'yaml' | 'mrs';
   content: T;
   error?: string;
 }

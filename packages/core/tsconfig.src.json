@@ -1,8 +1,10 @@
 // Check production code against ECMAScript types alone.
 // References to DOM, Node or extension globals should fail at compile time.
+// Node runs the sources directly for `pnpm compat`, which rules out syntax that needs a transformation.
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "erasableSyntaxOnly": true,
     "lib": ["ES2023"],
     "types": []
   },

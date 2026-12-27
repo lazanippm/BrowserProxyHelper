@@ -6,10 +6,14 @@ import {
   type IdentityView,
   type RpcResult,
 } from '../../messaging/index.ts';
+import { siteHost } from '../../sites.ts';
 import Icon from '../components/Icon.vue';
 import IdentityChoiceEditor from '../components/IdentityChoiceEditor.vue';
+import SaveBar from '../components/SaveBar.vue';
+import SiteAccessBanner from '../components/SiteAccessBanner.vue';
+import { useUnsaved } from '../composables/useUnsaved.ts';
 import { flagEmoji } from '../flags.ts';
-import { errorMessage, formatTime } from '../format.ts';
+import { errorMessage, formatTime, lineProblems } from '../format.ts';
 import { t } from '../i18n.ts';
 import { identitySource, identitySummary, regionName, webRtcSummary } from '../identity.ts';
 
@@ -28,6 +32,40 @@ const useFallback = ref(false);
 const error = ref<string | null>(null);
 const notice = ref<string | null>(null);
 const busy = ref(false);
+const saved = ref(false);
+
+const patch = computed<Partial<Settings>>(() => {
+  const s = settings.value;
+  if (!s) return {};
+  return {
+    identity: {
+      ...s.identity,
+      fallback: useFallback.value ? fallback.value : null,
+      exclude: excludeText.value
+        .split('\n')
+        .map((line) => siteHost(line) ?? line.trim())
+        .filter(Boolean),
+    },
+    webrtc: { ...s.webrtc },
+  };
+});
+const stored = ref('');
+const dirty = computed(() => !!settings.value && JSON.stringify(patch.value) !== stored.value);
+useUnsaved('identity', () => dirty.value);
+
+const excludeProblems = computed(() =>
+  lineProblems(excludeText.value, (line) =>
+    siteHost(line) === null ? t('identity.excludeInvalid', { entry: line.trim() }) : null,
+  ),
+);
+
+const show = (s: Settings) => {
+  settings.value = s;
+  excludeText.value = s.identity.exclude.join('\n');
+  useFallback.value = s.identity.fallback !== null;
+  fallback.value = s.identity.fallback ?? {};
+  stored.value = JSON.stringify(patch.value);
+};
 
 const loadView = async () => {
   try {
@@ -38,35 +76,20 @@ const loadView = async () => {
 };
 
 const load = async () => {
-  const s = await rpc('getSettings');
-  settings.value = s;
-  excludeText.value = s.identity.exclude.join('\n');
-  useFallback.value = s.identity.fallback !== null;
-  fallback.value = s.identity.fallback ?? {};
+  try {
+    show(await rpc('getSettings'));
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
   await loadView();
 };
 
 const save = async () => {
-  const s = settings.value;
-  if (!s) return;
   busy.value = true;
   try {
-    settings.value = await rpc('updateSettings', {
-      patch: {
-        identity: {
-          ...s.identity,
-          fallback: useFallback.value ? fallback.value : null,
-          exclude: excludeText.value
-            .split('\n')
-            .map((line) => line.trim())
-            .filter(Boolean),
-        },
-        webrtc: { ...s.webrtc },
-      },
-    });
+    show(await rpc('updateSettings', { patch: patch.value }));
     error.value = null;
-    notice.value = t('settings.saved');
-    setTimeout(() => (notice.value = null), 1500);
+    saved.value = true;
     await loadView();
   } catch (e) {
     error.value = errorMessage(e);
@@ -76,13 +99,22 @@ const save = async () => {
 };
 
 const reloadAll = async () => {
-  const { reloaded } = await rpc('reloadTabs', { scope: 'all' });
-  notice.value = t('identity.reloaded', { count: reloaded });
-  setTimeout(() => (notice.value = null), 2500);
+  try {
+    const { reloaded } = await rpc('reloadTabs', { scope: 'all' });
+    notice.value = t('identity.reloaded', { count: reloaded });
+    saved.value = false;
+    setTimeout(() => (notice.value = null), 2500);
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
 };
 
 const refreshLookup = async () => {
-  view.value = await rpc('refreshLookup');
+  try {
+    view.value = await rpc('refreshLookup');
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
 };
 
 let off: (() => void) | undefined;
@@ -96,9 +128,8 @@ onBeforeUnmount(() => off?.());
 </script>
 
 <template>
+  <p v-if="error" class="ph-banner error" role="alert">{{ error }}</p>
   <section v-if="settings">
-    <p v-if="error" class="ph-banner error">{{ error }}</p>
-
     <h3 class="ph-group-title">{{ t('identity.current') }}</h3>
     <div v-if="view" class="ph-card current" data-testid="identity-current">
       <div class="summary">
@@ -147,6 +178,10 @@ onBeforeUnmount(() => off?.());
           {{ t('identity.lookup.refresh') }}
         </button>
       </div>
+      <SiteAccessBanner
+        v-if="view.siteAccess === 'limited' && view.mode !== 'off'"
+        :access="view.siteAccess"
+      />
       <p v-for="problem in view.problems" :key="problem" class="ph-banner">{{ problem }}</p>
       <p v-if="notice" class="ph-small ph-muted notice">{{ notice }}</p>
     </div>
@@ -210,11 +245,23 @@ onBeforeUnmount(() => off?.());
           v-model="excludeText"
           class="ph-textarea exclude"
           rows="3"
+          spellcheck="false"
+          :aria-label="t('identity.exclude')"
           data-testid="identity-exclude"
         />
+        <div
+          v-if="excludeProblems.length"
+          class="ph-banner"
+          data-testid="identity-exclude-problems"
+        >
+          <div v-for="text in excludeProblems" :key="text">{{ text }}</div>
+        </div>
       </div>
       <p v-if="view" class="ph-footnote">
-        {{ t('identity.excludeAuto', { count: view.excluded.length }) }}
+        {{ t('identity.excludeAuto', { count: view.excluded }) }}
+        <template v-if="view.omitted">
+          <br />{{ t('identity.excludeOmitted', { count: view.omitted }) }}
+        </template>
       </p>
     </template>
 
@@ -246,17 +293,11 @@ onBeforeUnmount(() => off?.());
       </label>
     </div>
 
-    <div class="save">
-      <button
-        type="button"
-        class="ph-btn primary"
-        :disabled="busy"
-        data-testid="identity-save"
-        @click="save"
-      >
-        {{ t('common.save') }}
+    <SaveBar :dirty="dirty" :saved="saved" :busy="busy" testid="identity-save" @save="save">
+      <button type="button" class="ph-btn" @click="reloadAll">
+        {{ t('identity.reloadAll') }}
       </button>
-    </div>
+    </SaveBar>
     <p class="ph-small ph-muted limits">{{ t('identity.limits') }}</p>
   </section>
 </template>
@@ -317,11 +358,7 @@ onBeforeUnmount(() => off?.());
   box-shadow: none;
   padding: 0;
 }
-.save {
-  display: flex;
-  justify-content: flex-end;
-  margin: -4px 0 14px;
-}
+
 .limits {
   margin: 0 4px;
 }

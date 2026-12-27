@@ -1,44 +1,69 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { rpc, type RpcResult } from '../../messaging/index.ts';
-import { errorMessage } from '../format.ts';
+import { bypassEntry } from '../../sites.ts';
+import SaveBar from '../components/SaveBar.vue';
+import { useStatus } from '../composables/useStatus.ts';
+import { useUnsaved } from '../composables/useUnsaved.ts';
+import { errorMessage, lineProblems } from '../format.ts';
 import { t } from '../i18n.ts';
 
 type Settings = RpcResult<'getSettings'>;
 
+const { status } = useStatus();
 const settings = ref<Settings | null>(null);
 const bypassText = ref('');
 const error = ref<string | null>(null);
 const saved = ref(false);
 
+const patch = computed<Partial<Settings>>(() => {
+  const s = settings.value;
+  if (!s) return {};
+  return {
+    preset: s.preset,
+    language: s.language,
+    localResolve: s.localResolve,
+    bypass: bypassText.value
+      .split('\n')
+      .map((line) => bypassEntry(line) ?? line.trim())
+      .filter(Boolean),
+    subscriptionUserAgent: s.subscriptionUserAgent.trim() || 'clash.meta',
+    autoTest: s.autoTest,
+    requestLog: s.requestLog,
+    incognito: s.incognito,
+    geodataBase: s.geodataBase.trim(),
+  };
+});
+const stored = ref('');
+const dirty = computed(() => !!settings.value && JSON.stringify(patch.value) !== stored.value);
+useUnsaved('settings', () => dirty.value);
+
+const bypassProblems = computed(() =>
+  lineProblems(bypassText.value, (line) =>
+    bypassEntry(line) === null ? t('settings.bypassInvalid', { entry: line.trim() }) : null,
+  ),
+);
+
+const show = (next: Settings) => {
+  settings.value = next;
+  bypassText.value = next.bypass.join('\n');
+  stored.value = JSON.stringify(patch.value);
+};
+
 onMounted(async () => {
-  settings.value = await rpc('getSettings');
-  bypassText.value = settings.value.bypass.join('\n');
+  try {
+    show(await rpc('getSettings'));
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
 });
 
 const save = async () => {
-  if (!settings.value) return;
   try {
-    const languageChanged = settings.value.language !== (await rpc('getSettings')).language;
-    settings.value = await rpc('updateSettings', {
-      patch: {
-        preset: settings.value.preset,
-        language: settings.value.language,
-        localResolve: settings.value.localResolve,
-        bypass: bypassText.value
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        subscriptionUserAgent: settings.value.subscriptionUserAgent.trim() || 'clash.meta',
-        autoTest: settings.value.autoTest,
-        requestLog: settings.value.requestLog,
-        incognito: settings.value.incognito,
-        geodataBase: settings.value.geodataBase.trim(),
-      },
-    });
+    const languageChanged = patch.value.language !== (await rpc('getSettings')).language;
+    show(await rpc('updateSettings', { patch: patch.value }));
     error.value = null;
     saved.value = true;
-    setTimeout(() => (saved.value = false), 1500);
     if (languageChanged) location.reload();
   } catch (e) {
     error.value = errorMessage(e);
@@ -47,9 +72,9 @@ const save = async () => {
 </script>
 
 <template>
-  <section v-if="settings">
-    <p v-if="error" class="ph-banner error">{{ error }}</p>
-    <div class="ph-card ph-form">
+  <section>
+    <p v-if="error" class="ph-banner error" role="alert">{{ error }}</p>
+    <div v-if="settings" class="ph-card ph-form">
       <label>
         <span>{{ t('settings.preset') }}</span>
         <select v-model="settings.preset" class="ph-select" data-testid="setting-preset">
@@ -75,19 +100,45 @@ const save = async () => {
       </label>
       <label>
         <span>{{ t('settings.incognito') }}</span>
-        <select v-model="settings.incognito" class="ph-select">
+        <span v-if="status?.privateWindows === 'off'" class="ph-muted">
+          {{ t('settings.incognito.notAllowed') }}
+        </span>
+        <select v-else v-model="settings.incognito" class="ph-select" data-testid="setting-private">
           <option value="same">{{ t('settings.incognito.same') }}</option>
           <option value="direct">{{ t('settings.incognito.direct') }}</option>
         </select>
       </label>
+      <div v-if="status?.privateWindows === 'off'" class="ph-row">
+        <p class="ph-banner with-action" data-testid="setting-private-off">
+          <span>{{ t('settings.incognito.off') }}</span>
+          <button
+            v-if="status.platform === 'chromium'"
+            type="button"
+            class="ph-btn ph-small"
+            @click="rpc('openExtensions', { self: true })"
+          >
+            {{ t('settings.incognito.open') }}
+          </button>
+        </p>
+      </div>
       <label class="check">
         <input v-model="settings.localResolve" type="checkbox" />
         <span>{{ t('settings.localResolve') }}</span>
       </label>
       <label>
         <span>{{ t('settings.bypass') }}</span>
-        <textarea v-model="bypassText" class="ph-textarea" spellcheck="false" />
+        <textarea
+          v-model="bypassText"
+          class="ph-textarea"
+          spellcheck="false"
+          data-testid="setting-bypass"
+        />
       </label>
+      <div v-if="bypassProblems.length" class="ph-row">
+        <div class="ph-banner" data-testid="setting-bypass-problems">
+          <div v-for="text in bypassProblems" :key="text">{{ text }}</div>
+        </div>
+      </div>
       <label>
         <span>{{ t('settings.userAgent') }}</span>
         <input v-model="settings.subscriptionUserAgent" class="ph-input" />
@@ -96,11 +147,7 @@ const save = async () => {
         <span>{{ t('settings.geodata') }}</span>
         <input v-model="settings.geodataBase" class="ph-input" type="url" />
       </label>
-      <div>
-        <button type="button" class="ph-btn primary" data-testid="settings-save" @click="save">
-          {{ saved ? t('settings.saved') : t('common.save') }}
-        </button>
-      </div>
     </div>
+    <SaveBar v-if="settings" :dirty="dirty" :saved="saved" testid="settings-save" @save="save" />
   </section>
 </template>

@@ -160,6 +160,16 @@ a {
 a:hover {
   text-decoration: underline;
 }
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Links styled as buttons */
+a.ph-btn:hover {
+  text-decoration: none;
+}
 
 ::selection {
   background: var(--ph-accent-soft);
@@ -251,6 +261,12 @@ a:hover {
   background: var(--ph-fill);
   color: var(--ph-fg);
 }
+.ph-icon-btn:focus-visible,
+.ph-tile:focus-visible,
+.ph-segmented > button:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
 .ph-icon-btn:disabled {
   opacity: 0.45;
 }
@@ -274,6 +290,9 @@ a:hover {
 .ph-select:focus-visible {
   border-color: var(--ph-accent);
   box-shadow: var(--ph-focus);
+}
+.ph-input[aria-invalid='true'] {
+  border-color: var(--ph-danger);
 }
 .ph-input::placeholder,
 .ph-textarea::placeholder {
@@ -546,6 +565,45 @@ input[type='checkbox']:disabled {
   background: var(--ph-accent);
   font-family: Georgia, serif;
   font-style: italic;
+}
+
+/* Label above a control */
+.ph-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--ph-font-small);
+  color: var(--ph-secondary);
+}
+.ph-field > .ph-input,
+.ph-field > .ph-select {
+  width: 100%;
+  font-size: 14px;
+  color: var(--ph-fg);
+}
+.ph-field > .ph-textarea {
+  color: var(--ph-fg);
+}
+
+/* Place one action beside the message, such as Undo. */
+.ph-banner.with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ph-banner.with-action > .ph-btn {
+  flex: none;
+}
+/* Results appear above the content. Keep them in view when the button is far below. */
+.ph-live {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+}
+.ph-live > .ph-banner {
+  box-shadow: var(--ph-shadow-raised);
 }
 
 .delay-good {

@@ -9,9 +9,11 @@ import {
   apply,
   bare,
   defineProperty,
+  functionPrototype,
   getOwnPropertyDescriptor,
   getPrototypeOf,
   NativeWeakMap,
+  setPrototypeOf,
   weakMapGet,
   weakMapSet,
 } from './natives.ts';
@@ -28,6 +30,8 @@ export function nativeSource(name: string): string {
 export function disguise<T extends object>(fn: T, name: string, length?: number): T {
   apply(weakMapSet, sources, [fn, nativeSource(name)]);
   if (typeof fn === 'function') {
+    // The code may come from the page that embeds this one.
+    setPrototypeOf(fn, functionPrototype);
     defineProperty(
       fn,
       'name',
@@ -60,12 +64,11 @@ function isFunctionPrototype(value: unknown): value is object {
 }
 
 /**
- * Patch `Function.prototype.toString` once per realm (one for each frame) in g.
+ * Patch `Function.prototype.toString` once per realm (one for each frame).
  * For an unrecognized function from another same-origin frame, call its own realm’s patched toString.
  * This prevents a page from borrowing an iframe’s toString to read the source of a patched function in this frame.
  */
-export function installToStringMask(g: typeof globalThis): void {
-  const functionPrototype = g.Function.prototype;
+export function installToStringMask(): void {
   const descriptor = getOwnPropertyDescriptor(functionPrototype, 'toString');
   if (!descriptor || typeof descriptor.value !== 'function') return;
   const original = descriptor.value as AnyFunction;

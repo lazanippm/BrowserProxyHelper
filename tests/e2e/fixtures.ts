@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test as base, type BrowserContext, type Page, type Worker } from '@playwright/test';
 import {
+  discardBrowser,
   findServiceWorker,
   launchWithExtension,
   type ExtensionChannel,
@@ -19,6 +20,8 @@ export const EXTENSION_DIR = fileURLToPath(
 export type RpcCaller = <T = unknown>(method: string, params?: unknown) => Promise<T>;
 
 interface ExtensionFixtures {
+  /** Install more extensions next to ProxyHelper. */
+  companionDirs: string[];
   launched: LaunchedExtension;
   context: BrowserContext;
   extensionId: string;
@@ -47,17 +50,21 @@ export const test = base.extend<ExtensionFixtures, WorkerFixtures>({
     { scope: 'worker', auto: true },
   ],
 
-  launched: async ({ extensionChannel }, use) => {
+  companionDirs: [[], { option: true }],
+
+  launched: async ({ extensionChannel, companionDirs }, use) => {
     if (!existsSync(EXTENSION_DIR)) {
       throw new Error(`Extension build missing at ${EXTENSION_DIR}. Run pnpm build first.`);
     }
     const launched = await launchWithExtension({
       extensionDir: EXTENSION_DIR,
+      companionDirs,
       channel: extensionChannel,
-      args: TEST_BROWSER_ARGS,
+      // Disabled extensions should restore a predictable browser default on every host.
+      args: [...TEST_BROWSER_ARGS, '--no-proxy-server'],
     });
     await use(launched);
-    await launched.context.close();
+    await discardBrowser(launched.context);
   },
   context: async ({ launched }, use) => use(launched.context),
   extensionId: async ({ launched }, use) => use(launched.extensionId),

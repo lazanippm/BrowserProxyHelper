@@ -13,8 +13,8 @@ export const zhCN = {
   'Missing server address': '缺少 server',
   'Invalid port': '端口无效',
   'Browsers do not support SOCKS5 over TLS': '浏览器不支持 TLS 上的 SOCKS5',
-  'Chromium does not support SOCKS5 username and password authentication (S5)':
-    'Chromium 不支持 SOCKS5 用户名密码（S5 实测）',
+  'Chromium does not support SOCKS5 username and password authentication':
+    'Chromium 不支持带用户名和密码的 SOCKS5 代理',
   'Group {0} has no usable proxies. Traffic is blocked to avoid an unintended direct connection.':
     '策略组 {0} 没有浏览器可用的节点，已阻断（避免误直连）',
   'Group {0} has no usable proxies. Connecting directly.':
@@ -29,9 +29,11 @@ export const zhCN = {
   'Invalid bypass entry {0}': '绕过列表中的条目无效：{0}',
   'The bypass list does not support an asterisk in the middle of {0}':
     '绕过列表不支持中间带 * 的写法：{0}',
-  'The mrs rule set format is unsupported. Use YAML or plain text.':
-    'mrs 格式的规则集暂不支持，请改用 yaml 或 text 格式',
+  'The mrs rule set has the behavior {0}, but the profile says {1}':
+    'mrs 规则集的 behavior 是 {0}，但配置中写的是 {1}',
+  'The mrs rule set is damaged or uses an unknown version': 'mrs 规则集已损坏，或版本无法识别',
   'The YAML rule set is missing a payload array': 'YAML 规则集缺少 payload 数组',
+  'The rule set contains no valid entries for {0}': '规则集缺少有效的 {0} 条目',
   'Empty rule': '空规则',
   'Missing comma-separated fields': '缺少逗号分隔的字段',
   'Unbalanced parentheses or invalid conditions in a logical rule':
@@ -40,6 +42,10 @@ export const zhCN = {
   'SUB-RULE is currently unsupported': 'SUB-RULE 暂不支持',
   'Missing match value (PAYLOAD)': '缺少匹配内容（PAYLOAD）',
   'Missing server address or hostname': '缺少服务器地址',
+  'Enter a host name or IP address, such as proxy.example.com':
+    '请填写主机名或 IP 地址，例如 proxy.example.com',
+  'Enter a port number from 1 to 65535': '请填写 1 到 65535 之间的端口',
+  'Another manual proxy is already named {0}': '已有同名的手动节点：{0}',
   'Missing server address or port': '缺少服务器地址或端口',
   'Cannot decode the SS link': 'ss 链接无法解码',
   'Invalid SS link': 'ss 链接格式无效',
@@ -51,6 +57,8 @@ export const zhCN = {
   'Invalid link format': '链接格式无效',
   'Line {0}': '第 {0} 行',
   'Skipped an unrecognized line': '无法识别的行，已跳过',
+  'Settings that Mihomo has no counterpart for: {0}. Links: {1}':
+    'Mihomo 中没有对应项的链接设置：{0}。涉及 {1} 条链接',
   'The subscription is empty': '订阅内容为空',
   'The subscription returned a web page. The link may have expired, require a login or be blocked.':
     '订阅返回的是网页（可能是链接失效、需要登录或被拦截）',
@@ -104,8 +112,7 @@ export const zhCN = {
   'The HTTP rule provider is missing its URL': 'http 类型的规则集缺少 url',
   'Import the contents of file-based rule sets through the extension UI':
     '扩展没有文件路径：file 类型的规则集需要在界面中导入内容',
-  'Rules using mrs lists are inactive because the format is currently unsupported':
-    'mrs 格式的规则集暂不支持，相关规则不会生效',
+
   'Unknown rule type {0}': '未知规则类型 {0}',
   'The src parameter requires a source IP, which browsers do not expose':
     'src 参数：浏览器中没有来源 IP',
@@ -123,4 +130,20 @@ export const zhCN = {
   'Nested quantifiers may cause excessive backtracking in the browser':
     '包含嵌套量词，在浏览器中可能造成灾难性回溯',
   'Invalid regular expression — {0}': '正则无效：{0}',
+  'The backup contains no proxies or rules': '备份中没有代理和规则',
+  'Profile “{0}” in the backup refers to itself': '备份中的情景模式“{0}”引用了自身',
+  'The backup produces more than {0} rules': '这份备份会产生超过 {0} 条规则',
+  'Rule “{0}” for “{1}” was left out. Rules can only match hosts, addresses and ports.':
+    '未导入发往“{1}”的规则“{0}”。规则只能匹配主机名、IP 地址和端口。',
+  '{0} of {1} rules in list “{2}” were left out. Rules can only match hosts, addresses and ports.':
+    '规则列表“{2}”共 {1} 条，有 {0} 条未导入。规则只能匹配主机名、IP 地址和端口。',
+  'Rule list “{0}” is empty in the backup, so all sites take its default route. Add its address as a rule provider instead.':
+    '备份中的规则列表“{0}”是空的，所有网站都会走它的默认线路。请改用规则提供者（rule-providers）添加它的网址。',
+  'Proxy “{0}” uses other servers for some protocols. The rules use only the one for HTTPS sites.':
+    '代理“{0}”为不同协议设置了不同的服务器。规则只使用 HTTPS 网站对应的那一个。',
+  '“{0}” ({1}) cannot be converted. Its sites stay blocked until you choose an exit for this group in the popup.':
+    '无法转换“{0}”（{1}）。请在弹窗中为这个分组选择出口，在此之前会拦截它的网站。',
+  '“{0}” ({1}) cannot be converted and was left out.': '无法转换“{0}”（{1}），未导入。',
+  'Direct connections to “{0}” in proxy “{1}” were left out. The bypass list applies to all proxies and takes hosts and addresses only.':
+    '未导入代理“{1}”中直连“{0}”的设置。绕过列表对所有代理生效，并且只支持主机名和 IP 地址。',
 } as const;

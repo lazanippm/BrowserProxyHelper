@@ -17,6 +17,10 @@ export function createScheduler(): SchedulerPort {
       browser.alarms.onAlarm.addListener(handler);
       return () => browser.alarms.onAlarm.removeListener(handler);
     },
+    onBrowserStart(listener) {
+      browser.runtime.onStartup.addListener(listener);
+      return () => browser.runtime.onStartup.removeListener(listener);
+    },
   };
 }
 
@@ -49,6 +53,10 @@ export function createTabs(): TabsPort {
     },
     async reload(tabId) {
       await browser.tabs.reload(tabId);
+    },
+    async openExtensions(self) {
+      const url = 'chrome://extensions/';
+      await browser.tabs.create({ url: self ? `${url}?id=${browser.runtime.id}` : url });
     },
   };
 }

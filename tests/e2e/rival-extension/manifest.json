@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Rival proxy extension for tests",
+  "version": "1.0",
+  "key": "cHJveHloZWxwZXItcml2YWwtZXh0ZW5zaW9u",
+  "permissions": ["proxy", "webRequest", "webRequestAuthProvider"],
+  "host_permissions": ["<all_urls>"]
+}

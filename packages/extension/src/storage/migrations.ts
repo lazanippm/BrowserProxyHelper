@@ -11,6 +11,8 @@ type Migration = (local: KeyValueArea) => Promise<void>;
 const MIGRATIONS: Migration[] = [
   // Version 0 to 1 creates the initial schema without moving data.
   () => Promise.resolve(),
+  // Version 2 remembers manual rule bindings lazily when a profile changes its aliases.
+  () => Promise.resolve(),
 ];
 
 export async function migrate(local: KeyValueArea): Promise<void> {

@@ -28,7 +28,7 @@ The extension can supply HTTP and HTTPS proxy credentials, and Firefox also supp
 
 A WebAssembly module runs with the same network access as the extension. Manifest V3 extensions cannot use the old Chrome Apps socket API or listen as local proxy servers. The browser sends traffic directly to the proxy selected by `chrome.proxy`. WebSockets and WebTransport require compatible servers and do not intercept ordinary page requests.
 
-JavaScript implementations can cover other potential uses such as decompressing mrs rule sets, parsing geodata and evaluating regular expressions. See [ADR-001](DECISIONS.md#adr-001).
+JavaScript covers the other potential uses. It decompresses mrs rule sets and could also parse geodata. See [ADR-001](DECISIONS.md#adr-001) and [ADR-028](DECISIONS.md#adr-028).
 
 ### 1.4 Connecting through an existing proxy
 
@@ -114,6 +114,26 @@ x-proxyhelper:              # mihomo ignores this section.
     when: proxied           # proxied | always | never
 ```
 
+### 2.1 SwitchyOmega and ZeroOmega backups
+
+**Import local profile** also reads the backup file (`OmegaOptions.bak`) of SwitchyOmega 2 and ZeroOmega. It becomes ordinary Clash YAML. See [ADR-025](DECISIONS.md#adr-025).
+
+| In the backup | In the profile |
+|---|---|
+| Proxy profile | A proxy with its login. If it uses other servers for some protocols, rules use the one for HTTPS sites. SOCKS4 has no counterpart. |
+| Switch profile | A profile of its own. Switch profiles used by another one are expanded there. |
+| Virtual profile | A `select` group that starts with its target |
+| Host wildcard | `DOMAIN`, `DOMAIN-SUFFIX` or `DOMAIN-WILDCARD`. `*.example.com` includes `example.com` and `**.example.com` does not. Address patterns such as `192.168.*` become `IP-CIDR`. |
+| Host regex, IP and host levels | `DOMAIN-REGEX` and `IP-CIDR` with `no-resolve` |
+| Keyword | `DOMAIN-KEYWORD` limited to port 80, because the original ignores HTTPS |
+| URL wildcard | Converted if it leaves the path open, such as `*://*.example.com/*`. The scheme becomes a port. |
+| URL regex, time and weekday | Left out and reported. A comment marks the place in the profile. |
+| Rule list (AutoProxy or SwitchyOmega) | Rules from the copy in the backup. They no longer update. The GFW list becomes `GEOSITE,gfw`, which does. |
+| Bypass list | `x-proxyhelper.bypass` with the entries that all proxies in use share. `*.example.com` includes `example.com` here. |
+| PAC profile | Not converted. A group blocks its sites until you choose an exit. |
+
+Interface settings, shortcuts and sync options stay behind.
+
 ## 3. Compatibility matrix
 
 | Mark | Meaning |
@@ -178,7 +198,7 @@ To update sections 3.1–3.8, edit the [capability registry](../packages/core/sr
 | `proxies`, `use`, `include-all`, `include-all-proxies`, `include-all-providers`, `exclude-type`, `interval`, `lazy`, `timeout`, `tolerance`, `default-selected` | ✅ | ✅ |  |
 | `filter`, `exclude-filter` | ✅ | ✅ | Translates Go regex syntax such as a leading `(?i)` to JavaScript. Separate multiple patterns with backticks. |
 | `url` | ⚠️ | ✅ | **Chromium** Probes require HTTP. HTTPS URLs switch to HTTP while keeping the host and path. **Firefox** Both HTTP and HTTPS probe URLs work. |
-| `expected-status` | ✅ | ✅ | Uses mihomo syntax such as `200/302` and `400-503`. |
+| `expected-status` | ✅ | ✅ | Uses mihomo syntax such as `200/302` and `400-503`. When omitted, `generate_204` URLs must return 204. |
 | `empty-fallback` | ⚠️ | ⚠️ | Applies when filters remove every member. If the browser cannot use any member, the default is to block traffic ([ADR-007](DECISIONS.md#adr-007)). |
 | `strategy` | ⚠️ | ⚠️ | See load-balance. |
 | `max-failed-times` | ⏳ | ⏳ |  |
@@ -229,8 +249,8 @@ To update sections 3.1–3.8, edit the [capability registry](../packages/core/sr
 | `type: inline`, `format: yaml / text`, `url / interval / header / size-limit` | ✅ | ✅ |  |
 | `type: file` | ⚠️ | ⚠️ | Import a local file into extension storage. The extension cannot read arbitrary file paths. |
 | `behavior: domain / ipcidr / classical` | ✅ | ✅ | Skips unsupported classical rules and reports them. |
-| `format: mrs` | ⏳ | ⏳ | Requires Zstandard decompression, which can run in JavaScript. |
-| `proxy` | ⚠️ | ⚠️ | Downloads follow current routing and cannot force a specific outbound. |
+| `format: mrs` | ✅ | ✅ | Domain and address lists, as in mihomo. |
+| `proxy` | ⚠️ | ⚠️ | Downloads follow current routing. Only eligible plain HTTP rule lists can retry through the primary group after a connection failure. See [ADR-027](DECISIONS.md#adr-027). |
 | `path / path-in-bundle` | ⏭ | ⏭ |  |
 
 ### 3.8 Subscriptions (`proxy-providers`)
@@ -253,8 +273,10 @@ To update sections 3.1–3.8, edit the [capability registry](../packages/core/sr
 | `http://user:pass@host:port#name` | Creates an HTTP proxy. |
 | `https://…` | Sets `type: http` and `tls: true`. |
 | `socks5://…`, `socks://…` | Creates a SOCKS5 proxy. The parser accepts v2rayN Base64 user information. |
-| `ss://`, `vmess://`, `vless://`, `trojan://`, `hysteria2://`, `hy2://`, `tuic://` | Parses basic fields for export to mihomo. These proxies remain unavailable in the browser. |
+| `ss://`, `vmess://`, `vless://`, `trojan://`, `hysteria2://`, `hy2://`, `tuic://`, `anytls://` | Converts the login, TLS, Reality, transport and plugin settings to mihomo fields for the export. These proxies remain unavailable in the browser. Transports are TCP, WebSocket, HTTP upgrade, HTTP/2, gRPC and XHTTP. Plugins are simple-obfs and v2ray-plugin. The diagnostics list settings without a counterpart, such as mKCP or QUIC. |
 | `ssr://` | The share-link parser does not currently recognize this scheme. |
+
+On 2026-12-26, mihomo 1.19.36 loaded an export of 16 such links and connected through each of them to a second mihomo on the same computer. A redacted export hides keys, so mihomo rejects one that contains a WireGuard node.
 
 ### 3.10 Subscription formats and sizes
 
@@ -285,12 +307,13 @@ To update sections 3.1–3.8, edit the [capability registry](../packages/core/sr
 | WebRTC controls | IP handling policy | Can also disable `peerConnectionEnabled` |
 | WebRTC routing | Constrained by IP policy | Bypasses `proxy.onRequest` and requires privacy settings |
 | Main-world scripts | `scripting` in Chrome 102+ | `scripting` in Firefox 128+ |
-| Observed outbound | `webRequest` exposes the first-hop IP | `proxyInfo` identifies the proxy |
-| Proxy authentication | A 407 triggers `onAuthRequired` with `asyncBlocking` and the `webRequestAuthProvider` permission | Sends the HTTP(S) authorization header or SOCKS5 credentials on connection. A further 407 uses a blocking promise ([ADR-023](DECISIONS.md#adr-023)). |
+| Observed outbound | `webRequest` exposes the first-hop IP. The log shows the route by rules only. | `proxyInfo` identifies the proxy. The log and the popup name it if it differs from the route, for example after a failover. |
+| Proxy authentication | A 407 triggers `onAuthRequired` with `asyncBlocking` and the `webRequestAuthProvider` permission | Sends credentials with the first request to the proxy, for HTTP and HTTPS sites alike. A further 407 uses a blocking promise ([ADR-023](DECISIONS.md#adr-023)). |
 | Browser startup | PAC survives restart | Requests wait for the first configuration |
 | Subscription User-Agent | Session DNR rule ([ADR-017](DECISIONS.md#adr-017)) | Request header |
-| Inherited origins such as `about:blank` | `matchOriginAsFallback` | Unsupported |
-| Recorded test coverage | Local Edge and CI Chromium end-to-end tests | Adapter and shared runtime unit tests. Firefox end-to-end smoke coverage is pending. |
+| Inherited origins such as `about:blank` | `matchOriginAsFallback` | `matchOriginAsFallback`, verified in Firefox 162 |
+| Limited website access | Routing continues. Pages see the real identity. | Sites without access bypass the extension and connect directly. The popup and toolbar badge report it. |
+| Recorded test coverage | Local Edge and CI Chromium end-to-end tests | Unit tests and a local smoke suite (`pnpm e2e:firefox`), last run with Firefox 162.0.2. CI does not run it yet. |
 
 ## 6. Browser identity
 
@@ -308,7 +331,8 @@ See the design for [browser identity](ARCHITECTURE.md#10-browser-identity), [tim
 | `navigator.language` and `navigator.languages` | — | ✅ | Preserves prototype getters and returns the same frozen language array. |
 | `Accept-Language` | — | ✅ | Dynamic header rules add quality values such as `ja-JP,ja;q=0.9` and exclude extension requests. |
 | `document.lastModified` | ✅ | — | Uses the selected zone. |
-| Same-origin iframes and inherited origins | ✅ | ✅ | Uses `allFrames` and, where supported, `matchOriginAsFallback` for `about:blank` and `srcdoc`. |
+| Same-origin iframes and inherited origins | ✅ | ✅ | Uses `allFrames`, plus `matchOriginAsFallback` for `about:blank` and `srcdoc`. |
+| Frames and popups whose page has not loaded | ✅ | ✅ | The page that opens them installs the patches ([ADR-029](DECISIONS.md#adr-029)). Access as `window[0]` or by name is not covered. |
 | Dedicated, shared and service workers | ❌ | ❌ | Content scripts cannot run in workers. Workers see the actual environment. |
 | WebRTC local addresses | — | — | Proxied mode uses `disable_non_proxied_udp`. Optionally hide APIs such as `RTCPeerConnection`. |
 
@@ -334,5 +358,7 @@ The popup and request log use [the diagnostic helper](../packages/extension/src/
 | Wrong protocol on the port or premature disconnection | `ERR_EMPTY_RESPONSE` | Same | The proxy accepted the connection and then closed it. |
 
 Chrome and Edge wait for a 407 challenge before sending credentials. A client such as curl may send them immediately. A proxy that requires credentials on the first request may need IP allowlisting or a local mihomo adapter. Firefox sends credentials on connection. If Firefox still receives a 403 (`NS_ERROR_PROXY_FORBIDDEN`), check the password and any source IP restrictions.
+
+Browsers ask for a login by host and port, so proxies that share an address can use only one login at a time. The selected proxy has priority ([ADR-026](DECISIONS.md#adr-026)). Chrome and Edge remember a login and use it until the proxy rejects it or the browser closes. An extension cannot change or clear it. After a switch between proxies that share an address and differ in their login, the popup says that the previous login stays in use until a browser restart.
 
 The extension checks whether credentials exist and whether it has seen a challenge for this proxy. It records authentication events in `storage.session` until browser restart and includes the warm-up status when available. Each log entry retains the route, rule and proxy used at the time of the request.

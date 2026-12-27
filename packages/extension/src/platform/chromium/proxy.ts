@@ -1,11 +1,12 @@
 import type { RoutingTable } from '@proxyhelper/core';
 import { browser, type Browser } from 'wxt/browser';
-import type { AuthPort, Credential, ProxyDriver } from '../ports.ts';
+import type { AuthAnswer, AuthPort, Challenger, ProxyDriver } from '../ports.ts';
 
 /** Apply the PAC on Chromium (ADR-004). The mandatory flag prevents direct connections on PAC errors. */
 export function createChromiumProxyDriver(): ProxyDriver {
   return {
     platform: 'chromium',
+    needsSiteAccess: false,
     async apply(_table: RoutingTable, pac: string) {
       await browser.proxy.settings.set({
         value: { mode: 'pac_script', pacScript: { data: pac, mandatory: true } },
@@ -36,8 +37,11 @@ export function createChromiumProxyDriver(): ProxyDriver {
       return true;
     },
     onError(listener) {
-      const handler = (details: { error: string; details?: string; fatal?: boolean }) =>
+      // Chromium also reports every failed connection to a proxy here. The request log explains those.
+      const handler = (details: { error: string; details?: string }) => {
+        if (!details.error.includes('PAC_')) return;
         listener(details.details ? `${details.error}: ${details.details}` : details.error);
+      };
       browser.proxy.onProxyError.addListener(handler);
       return () => browser.proxy.onProxyError.removeListener(handler);
     },
@@ -47,12 +51,12 @@ export function createChromiumProxyDriver(): ProxyDriver {
 /**
  * Register onAuthRequired synchronously at creation for MV3. Use asyncBlocking to await credentials.
  * Cancel repeated challenges for the same request to prevent retries with rejected credentials (S5).
+ * Challenges also arrive while the browser uses another proxy. A cancelled one would lock users out of it.
  */
 export function createChromiumAuth(): AuthPort {
-  let resolver:
-    ((challenger: { host: string; port: number }) => Promise<Credential | undefined>) | undefined;
+  let resolver: ((challenger: Challenger) => Promise<AuthAnswer>) | undefined;
   const pending = new Set<string>();
-  const rejectedListeners = new Set<(challenger: { host: string; port: number }) => void>();
+  const rejectedListeners = new Set<(challenger: Challenger) => void>();
   const clear = (details: { requestId: string }) => pending.delete(details.requestId);
 
   browser.webRequest.onAuthRequired.addListener(
@@ -68,11 +72,12 @@ export function createChromiumAuth(): AuthPort {
         reply({ cancel: true });
         return undefined;
       }
-      void (resolver ? resolver(challenger) : Promise.resolve(undefined))
-        .then((credential) => {
-          if (!credential) return reply({ cancel: true });
+      void (resolver ? resolver(challenger) : Promise.resolve<AuthAnswer>('pass'))
+        .then((answer) => {
+          if (answer === 'pass') return reply({});
+          if (answer === 'cancel') return reply({ cancel: true });
           pending.add(details.requestId);
-          reply({ authCredentials: credential });
+          reply({ authCredentials: answer });
         })
         .catch(() => reply({ cancel: true }));
       return undefined;
@@ -85,6 +90,8 @@ export function createChromiumAuth(): AuthPort {
 
   return {
     preemptive: false,
+    // Chromium asks for credentials through the resolver.
+    setCredentials: () => undefined,
     setResolver(next) {
       resolver = next;
     },

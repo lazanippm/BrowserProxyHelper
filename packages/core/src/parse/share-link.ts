@@ -1,6 +1,6 @@
 /**
  * Convert share links to mihomo proxies. Browsers can use HTTP, HTTPS and SOCKS.
- * Keep basic ss, vmess, vless, trojan, hysteria2 and tuic fields for export to mihomo.
+ * Convert the others completely enough for mihomo to use them after an export. See link-options.ts.
  */
 import { coreMessage } from '../i18n/messages.ts';
 import { DiagnosticBag, type Result } from '../diagnostics.ts';
@@ -12,6 +12,7 @@ import {
   safeDecodeURIComponent,
 } from '../util/text.ts';
 import { parseUri, type ParsedUri } from '../util/uri.ts';
+import { LinkOptions, pluginFields, protocolFields } from './link-options.ts';
 
 export const SHARE_LINK_SCHEMES = [
   'http',
@@ -25,9 +26,17 @@ export const SHARE_LINK_SCHEMES = [
   'hysteria2',
   'hy2',
   'tuic',
+  'anytls',
 ];
 
-export type ShareLinkResult = { ok: true; proxy: ProxyBase } | { ok: false; reason: string };
+export type ShareLinkResult =
+  /** Settings without a counterpart in mihomo, if there are any. */
+  { ok: true; proxy: ProxyBase; unconverted?: string[] } | { ok: false; reason: string };
+
+function converted(proxy: ProxyBase, options: LinkOptions): ShareLinkResult {
+  const unconverted = options.unconverted();
+  return { ok: true, proxy, ...(unconverted.length ? { unconverted } : {}) };
+}
 
 function fallbackName(type: string, server: string, port: number | null | undefined): string {
   return `${type}-${server}:${port ?? ''}`;
@@ -106,13 +115,22 @@ function parseSs(line: string): ShareLinkResult {
     port: uri.port,
     cipher: userinfo.slice(0, colon),
     password: userinfo.slice(colon + 1),
+    udp: true,
   };
-  if (uri.query.plugin) proxy.plugin = uri.query.plugin.split(';')[0];
-  return { ok: true, proxy };
+  const options = new LinkOptions(uri.query);
+  Object.assign(proxy, pluginFields(options));
+  return converted(proxy, options);
 }
 
 function parseVmess(line: string): ShareLinkResult {
-  const decoded = decodeBase64Text(line.slice('vmess://'.length).split('#')[0] ?? '');
+  const body = line.slice('vmess://'.length);
+  // Some clients use the form of VLESS links here too.
+  const uri = body.includes('@') ? parseUri(line) : null;
+  if (uri) {
+    const { encryption, ...query } = uri.query;
+    return parseGeneric({ ...uri, query }, 'vmess', { alterId: 0, cipher: encryption || 'auto' });
+  }
+  const decoded = decodeBase64Text(body.split('#')[0] ?? '');
   if (!decoded) return { ok: false, reason: coreMessage('Cannot decode the VMess link') };
   let data: Record<string, unknown>;
   try {
@@ -120,50 +138,65 @@ function parseVmess(line: string): ShareLinkResult {
   } catch {
     return { ok: false, reason: coreMessage('The VMess link does not contain JSON') };
   }
-  const server = asString(data.add);
-  const port = Number(data.port);
+  const { ps, add, port: portText, id, aid, scy, net, type, tls, path, ...others } = data;
+  const server = asString(add);
+  const port = Number(portText);
   if (!server || !port)
     return { ok: false, reason: coreMessage('The VMess link is missing a server address or port') };
+  // v2rayN reuses two names for gRPC and has its own name for the transport.
+  const names = net === 'grpc' ? { serviceName: path, mode: type } : { path, headerType: type };
+  const options = new LinkOptions({ ...others, ...names, type: net, security: tls });
+  // The version of this format.
+  options.take('v');
   const proxy: ProxyBase = {
-    name: asString(data.ps) || fallbackName('vmess', server, port),
+    name: asString(ps) || fallbackName('vmess', server, port),
     type: 'vmess',
     server,
     port,
-    uuid: asString(data.id),
-    alterId: Number(data.aid ?? 0),
-    cipher: asString(data.scy) || 'auto',
+    uuid: asString(id),
+    alterId: Number(aid ?? 0),
+    cipher: asString(scy) || 'auto',
+    ...protocolFields(options, 'vmess'),
   };
-  if (data.net && data.net !== 'tcp') proxy.network = asString(data.net);
-  if (data.tls === 'tls') proxy.tls = true;
-  if (data.sni) proxy.servername = asString(data.sni);
-  return { ok: true, proxy };
+  return converted(proxy, options);
 }
 
-function parseGeneric(uri: ParsedUri, type: string): ShareLinkResult {
-  if (!uri.host || !uri.port)
+function parseGeneric(uri: ParsedUri, type: string, extra: object = {}): ShareLinkResult {
+  const port = uri.port ?? (type === 'hysteria2' ? 443 : null);
+  if (!uri.host || !port)
     return {
       ok: false,
       reason: coreMessage('The {0} link is missing a server address or port', type),
     };
+  const { username = '', password } = splitUserinfo(uri.userinfo);
+  const options = new LinkOptions(uri.query);
+  const login =
+    type === 'vless' || type === 'vmess'
+      ? { uuid: username }
+      : type === 'tuic'
+        ? { uuid: username, password: password ?? '' }
+        : { password: password === undefined ? username : `${username}:${password}` };
   const proxy: ProxyBase = {
-    name: uri.fragment || fallbackName(type, uri.host, uri.port),
+    name: uri.fragment || fallbackName(type, uri.host, port),
     type,
     server: uri.host,
-    port: uri.port,
+    port,
+    ...login,
+    ...extra,
+    ...protocolFields(options, type),
   };
-  const info = splitUserinfo(uri.userinfo);
-  if (type === 'trojan' || type === 'hysteria2') {
-    proxy.password = info.password ? `${info.username}:${info.password}` : (info.username ?? '');
-  } else if (type === 'vless') {
-    proxy.uuid = info.username ?? '';
-  } else if (type === 'tuic') {
-    proxy.uuid = info.username ?? '';
-    proxy.password = info.password ?? '';
-  }
-  if (uri.query.sni) proxy.sni = uri.query.sni;
-  if (uri.query.security === 'tls' || uri.query.security === 'reality') proxy.tls = true;
-  if (uri.query.type && uri.query.type !== 'tcp') proxy.network = uri.query.type;
-  return { ok: true, proxy };
+  return converted(proxy, options);
+}
+
+/** Hysteria 2 accepts several ports, such as `host:443,5000-6000`. Move them to the query as other clients do. */
+function parseHysteria2(line: string): ShareLinkResult {
+  const several = /^([^/]+\/\/[^/?#]*:)((\d+)[,-][\d,-]+)(?=[/?#]|$)/.exec(line);
+  const uri = parseUri(
+    several ? `${several[1]}${several[3]}${line.slice(several[0].length)}` : line,
+  );
+  if (!uri) return { ok: false, reason: coreMessage('Invalid link format') };
+  if (several) uri.query.mport = several[2]!;
+  return parseGeneric(uri, 'hysteria2');
 }
 
 /** Parse one share link, returning null for other input. */
@@ -173,22 +206,27 @@ export function parseShareLink(line: string): ShareLinkResult | null {
   if (!scheme || !SHARE_LINK_SCHEMES.includes(scheme)) return null;
   if (scheme === 'vmess') return parseVmess(text);
   if (scheme === 'ss') return parseSs(text);
+  if (scheme === 'hysteria2' || scheme === 'hy2') return parseHysteria2(text);
   const uri = parseUri(text);
   if (!uri) return { ok: false, reason: coreMessage('Invalid link format') };
   if (scheme === 'http' || scheme === 'https') return parseHttp(uri);
   if (scheme === 'socks' || scheme === 'socks5') return parseSocks(uri);
-  if (scheme === 'hy2') return parseGeneric(uri, 'hysteria2');
   return parseGeneric(uri, scheme);
 }
 
-/** Parse one share link per line and number duplicate names. */
-export function parseShareLinks(text: string): Result<ProxyBase[]> {
+/** Parse one proxy per line, by default a share link, and number duplicate names. */
+export function parseShareLinks(
+  text: string,
+  parseLine: (line: string) => ShareLinkResult | null = parseShareLink,
+): Result<ProxyBase[]> {
   const bag = new DiagnosticBag();
   const proxies: ProxyBase[] = [];
   const names = new Map<string, number>();
+  const unconverted = new Set<string>();
+  let partial = 0;
   text.split(/\r?\n/).forEach((line, index) => {
     if (!line.trim() || line.trim().startsWith('#')) return;
-    const result = parseShareLink(line);
+    const result = parseLine(line);
     const path = coreMessage('Line {0}', index + 1);
     if (!result) {
       bag.warn('link.unknown', coreMessage('Skipped an unrecognized line'), path);
@@ -203,6 +241,22 @@ export function parseShareLinks(text: string): Result<ProxyBase[]> {
     names.set(base, count + 1);
     if (count > 0) result.proxy.name = `${base} ${count + 1}`;
     proxies.push(result.proxy);
+    if (result.unconverted) {
+      partial++;
+      result.unconverted.forEach((setting) => unconverted.add(setting));
+    }
   });
+  if (partial) {
+    // One line for all links, because a subscription repeats the same settings for each of them.
+    const settings = [...unconverted].join(', ');
+    bag.warn(
+      'link.partial',
+      coreMessage(
+        'Settings that Mihomo has no counterpart for: {0}. Links: {1}',
+        settings,
+        partial,
+      ),
+    );
+  }
   return { value: proxies, diagnostics: bag.items };
 }

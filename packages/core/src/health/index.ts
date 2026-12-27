@@ -3,12 +3,15 @@
  * (ARCHITECTURE §5.6, ADR-006 and ADR-018).
  */
 import type { Platform } from '../model/types.ts';
+import { parseExpectedStatus } from '../util/ports.ts';
 
 export interface HealthRecord {
   /** Latency in milliseconds, or null on failure. */
   delay: number | null;
   alive: boolean;
   testedAt: number;
+  /** A timeout or an unexpected HTTP status. Absent if there was no answer at all. */
+  failure?: 'timeout' | number;
 }
 
 export type HealthMap = Record<string, HealthRecord | undefined>;
@@ -18,6 +21,21 @@ export function testUrlFor(url: string, platform: Platform): string {
   if (platform === 'chromium' && /^https:\/\//i.test(url))
     return `http://${url.slice('https://'.length)}`;
   return url;
+}
+
+/**
+ * Decide which answers prove that the proxy works. mihomo accepts any status by default because it opens a tunnel
+ * for each test. Browsers send HTTP tests to the proxy itself, so its refusal or a page about an expired plan
+ * looks like an answer from the test site. Expect 204 from addresses made to return it.
+ */
+export function expectedStatus(
+  testUrl: string,
+  configured: string | number | undefined,
+): (status: number) => boolean {
+  const predicate = parseExpectedStatus(configured);
+  if (configured !== undefined && configured !== '' && predicate) return predicate;
+  if (/^[^?#]*\/generate_204\/?(?:[?#]|$)/i.test(testUrl)) return (status) => status === 204;
+  return (status) => status !== 407;
 }
 
 /** Append the probe token and a cache buster to the test URL. */

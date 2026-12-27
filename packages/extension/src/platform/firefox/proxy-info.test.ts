@@ -1,14 +1,22 @@
-import { compileRouting, createRuntime, parseSubscription, resolveConfig } from '@proxyhelper/core';
+import {
+  compileRouting,
+  createRuntime,
+  fnv1a,
+  parseSubscription,
+  resolveConfig,
+} from '@proxyhelper/core';
 import { describe, expect, it } from 'vitest';
 import {
   basicAuthorization,
   hostOfUrl,
   parseEntry,
-  proxyEndpoints,
   toProxyInfo,
+  withProxyAuthorization,
 } from './proxy-info.ts';
 
 const none = () => undefined;
+/** Keeps connections of the login u:p apart from others. */
+const LOGIN_KEY = fnv1a('u\np');
 
 describe('Firefox PAC to ProxyInfo conversion', () => {
   it('parses supported PAC entries', () => {
@@ -38,6 +46,7 @@ describe('Firefox PAC to ProxyInfo conversion', () => {
         proxyDNS: true,
         username: 'u',
         password: 'p',
+        connectionIsolationKey: LOGIN_KEY,
       },
       { type: 'http', host: 'h', port: 80 },
       { type: 'direct' },
@@ -71,7 +80,15 @@ rules:
         host === '10.0.0.1' && port === 1080 ? { username: 'u', password: 'p' } : undefined,
       );
     expect(route('https://www.a.example/path?q=1')).toEqual([
-      { type: 'socks', host: '10.0.0.1', port: 1080, proxyDNS: true, username: 'u', password: 'p' },
+      {
+        type: 'socks',
+        host: '10.0.0.1',
+        port: 1080,
+        proxyDNS: true,
+        username: 'u',
+        password: 'p',
+        connectionIsolationKey: LOGIN_KEY,
+      },
     ]);
     expect(route('http://b.example/')).toEqual([{ type: 'https', host: '10.0.0.2', port: 8080 }]);
     expect(route('http://www.blocked.example/')).toEqual([
@@ -92,6 +109,26 @@ describe('Firefox proxy authentication at connection time (ADR-023)', () => {
     );
   });
 
+  it('sends credentials only to the proxy they belong to', () => {
+    const credentials = (host: string, port: number) =>
+      host === 'h.example' && port === 80 ? { username: 'u', password: 'p' } : undefined;
+    const accept = { name: 'Accept', value: '*/*' };
+    const own = { name: 'Proxy-Authorization', value: basicAuthorization('u', 'p') };
+    const to = (proxy: Parameters<typeof withProxyAuthorization>[1], headers = [accept]) =>
+      withProxyAuthorization(headers, proxy, credentials);
+    expect(to({ type: 'http', host: 'H.example', port: 80 })).toEqual([accept, own]);
+    // A repeated request can still carry the header of the previous proxy.
+    const stale = [accept, { name: 'proxy-authorization', value: 'Basic other' }];
+    expect(to({ type: 'http', host: 'h.example', port: 80 }, stale)).toEqual([accept, own]);
+    expect(to({ type: 'http', host: 'next.example', port: 80 }, stale)).toEqual([accept]);
+    expect(to({ type: 'socks', host: 'h.example', port: 80 }, stale)).toEqual([accept]);
+    expect(to({ type: 'direct', host: '', port: 0 }, stale)).toEqual([accept]);
+    expect(to(null, stale)).toEqual([accept]);
+    // Leave other requests alone, so other header changes stay in place.
+    expect(to({ type: 'http', host: 'next.example', port: 80 })).toBeUndefined();
+    expect(to(null)).toBeUndefined();
+  });
+
   it('adds Proxy-Authorization only for HTTP and HTTPS proxies with credentials', () => {
     const credentials = (host: string, port: number) =>
       host === 'h.example' && port === 443 ? { username: 'u', password: 'p' } : undefined;
@@ -101,25 +138,17 @@ describe('Firefox proxy authentication at connection time (ADR-023)', () => {
         host: 'H.example',
         port: 443,
         proxyAuthorizationHeader: basicAuthorization('u', 'p'),
+        connectionIsolationKey: LOGIN_KEY,
       },
       { type: 'http', host: 'other', port: 80 },
       { type: 'direct' },
     ]);
   });
 
-  it('collects distinct proxy endpoints from all supported forms and strips IPv6 brackets', () => {
-    const table = {
-      groups: { a: 'HTTPS Proxy.example:443; PROXY 10.0.0.1:8080; DIRECT' },
-      rules: ['SOCKS5 [2001:db8::1]:1080', 'PROXY 10.0.0.1:8080', 'SOCKS s:1081', 'HTTP h:3128'],
-      // Ignore text that is not a PAC entry.
-      names: ['PROXY', 'HTTPS-only', 'XPROXY y:1'],
-    };
-    expect(proxyEndpoints(table)).toEqual([
-      { host: 'proxy.example', port: 443 },
-      { host: '10.0.0.1', port: 8080 },
-      { host: '2001:db8::1', port: 1080 },
-      { host: 's', port: 1081 },
-      { host: 'h', port: 3128 },
-    ]);
+  it('keeps connections of different logins apart', () => {
+    const key = (password: string) =>
+      toProxyInfo('PROXY h:80', () => ({ username: 'u', password }))[0]!.connectionIsolationKey;
+    expect(key('a')).toBe(key('a'));
+    expect(key('a')).not.toBe(key('b'));
   });
 });

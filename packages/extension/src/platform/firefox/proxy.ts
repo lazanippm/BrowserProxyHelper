@@ -1,78 +1,22 @@
-import { createRuntime, type RoutingTable } from '@proxyhelper/core';
+import { createRuntime, DEFAULT_BLACKHOLE, type RoutingTable } from '@proxyhelper/core';
 import { browser } from 'wxt/browser';
-import type { AuthPort, Credential, ProxyControl, ProxyDriver } from '../ports.ts';
-import { hostOfUrl, proxyEndpoints, toProxyInfo, type ProxyInfo } from './proxy-info.ts';
-import { firefox, type AuthResponse } from './types.ts';
+import type { ProxyControl, ProxyDriver } from '../ports.ts';
+import { hostOfUrl, toProxyInfo, type ProxyInfo } from './proxy-info.ts';
+import { createRequestAuth, type FirefoxAuth } from './request-auth.ts';
+import { firefox, type RequestDetails } from './types.ts';
 
-type Resolver = (challenger: {
-  host: string;
-  port: number;
-  prefetch?: boolean;
-}) => Promise<Credential | undefined>;
-
-/**
- * onRequest adds credentials to ProxyInfo at connection time (ADR-023). SOCKS5 uses a username and password,
- * HTTP and HTTPS use Proxy-Authorization. Cache credentials for synchronous lookups by the routing driver.
- * Handle any subsequent 407 via onAuthRequired (blocking with a returned Promise on Firefox).
- */
-export interface FirefoxAuth extends AuthPort {
-  /** Last resolved credentials by host:port for synchronous reads in onRequest. */
-  cached(host: string, port: number): Credential | undefined;
-  /** Prefetch credentials for a batch of proxies after each routing update. */
-  prefetch(endpoints: Array<{ host: string; port: number }>): Promise<void>;
-}
-
+/** Register synchronously, but only authenticate requests routed by this driver (ADR-023). */
 export function createFirefoxAuth(): FirefoxAuth {
-  let resolver: Resolver | undefined;
-  const cache = new Map<string, Credential>();
-  const pending = new Set<string>();
-  const rejectedListeners = new Set<(challenger: { host: string; port: number }) => void>();
-  const clear = (details: { requestId: string }) => pending.delete(details.requestId);
-
-  firefox.webRequest.onAuthRequired.addListener(
-    (details): AuthResponse | Promise<AuthResponse> => {
-      if (!details.isProxy || !details.challenger) return {};
-      const challenger = { host: details.challenger.host, port: details.challenger.port };
-      // Cancel a repeated challenge on the same request to avoid retrying rejected credentials.
-      if (pending.has(details.requestId)) {
-        rejectedListeners.forEach((l) => l(challenger));
-        return { cancel: true };
-      }
-      return (resolver ? resolver(challenger) : Promise.resolve(undefined))
-        .then((credential): AuthResponse => {
-          if (!credential) return { cancel: true };
-          pending.add(details.requestId);
-          return { authCredentials: credential };
-        })
-        .catch(() => ({ cancel: true }));
-    },
-    { urls: ['<all_urls>'] },
-    ['blocking'],
-  );
-  browser.webRequest.onCompleted.addListener(clear, { urls: ['<all_urls>'] });
-  browser.webRequest.onErrorOccurred.addListener(clear, { urls: ['<all_urls>'] });
-
-  return {
-    preemptive: true,
-    setResolver(next) {
-      resolver = next;
-    },
-    onRejected(listener) {
-      rejectedListeners.add(listener);
-      return () => rejectedListeners.delete(listener);
-    },
-    cached(host, port) {
-      return cache.get(`${host}:${port}`);
-    },
-    async prefetch(endpoints) {
-      cache.clear();
-      if (!resolver) return;
-      for (const { host, port } of endpoints) {
-        const credential = await resolver({ host, port, prefetch: true }).catch(() => undefined);
-        if (credential) cache.set(`${host}:${port}`, credential);
-      }
-    },
-  };
+  const auth = createRequestAuth();
+  const filter = { urls: ['<all_urls>'] };
+  firefox.webRequest.onBeforeSendHeaders.addListener(auth.headers, filter, [
+    'blocking',
+    'requestHeaders',
+  ]);
+  firefox.webRequest.onAuthRequired.addListener(auth.challenge, filter, ['blocking']);
+  browser.webRequest.onCompleted.addListener(auth.clear, filter);
+  browser.webRequest.onErrorOccurred.addListener(auth.clear, filter);
+  return auth;
 }
 
 /**
@@ -89,12 +33,31 @@ export function createFirefoxProxyDriver(auth: FirefoxAuth): ProxyDriver {
   const ready = new Promise<void>((resolve) => (markReady = resolve));
   const listeners = new Set<() => void>();
 
-  const decide = (details: { url: string; incognito?: boolean }): ProxyInfo[] | undefined => {
-    if (!table) return undefined;
-    if (incognitoDirect && details.incognito) return [{ type: 'direct' }];
-    const result = runtime.route(table, details.url, hostOfUrl(details.url));
-    return toProxyInfo(result, (host, port) => auth.cached(host, port));
+  const errorListeners = new Set<(message: string) => void>();
+  const reportError = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    errorListeners.forEach((listener) => listener(message));
   };
+
+  const decide = (details: RequestDetails): ProxyInfo[] | undefined => {
+    if (!table) return undefined;
+    if (incognitoDirect && details.incognito) {
+      auth.clear(details);
+      return [{ type: 'direct' }];
+    }
+    let result: string;
+    try {
+      result = runtime.route(table, details.url, hostOfUrl(details.url));
+    } catch (error) {
+      // Firefox connects directly when this listener fails. Block the request as Chromium does on PAC errors.
+      reportError(error);
+      result = DEFAULT_BLACKHOLE;
+    }
+    const route = toProxyInfo(result, auth.credentialFor);
+    auth.track(details.requestId, route);
+    return route;
+  };
+  firefox.proxy.onError.addListener(reportError);
 
   firefox.proxy.onRequest.addListener(
     (details) => {
@@ -116,12 +79,14 @@ export function createFirefoxProxyDriver(auth: FirefoxAuth): ProxyDriver {
 
   return {
     platform: 'firefox',
+    needsSiteAccess: true,
+    // eslint-disable-next-line @typescript-eslint/require-await -- Match the asynchronous port contract
     async apply(next: RoutingTable) {
-      await auth.prefetch(proxyEndpoints(next));
       change(next);
     },
     // eslint-disable-next-line @typescript-eslint/require-await -- Match the asynchronous port contract
     async release() {
+      auth.release();
       change(null);
     },
     // eslint-disable-next-line @typescript-eslint/require-await -- Match the asynchronous port contract
@@ -137,9 +102,8 @@ export function createFirefoxProxyDriver(auth: FirefoxAuth): ProxyDriver {
       return browser.extension.isAllowedIncognitoAccess();
     },
     onError(listener) {
-      const handler = (error: Error) => listener(error.message);
-      firefox.proxy.onError.addListener(handler);
-      return () => firefox.proxy.onError.removeListener(handler);
+      errorListeners.add(listener);
+      return () => errorListeners.delete(listener);
     },
   };
 }

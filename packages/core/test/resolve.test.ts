@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTO_GROUP,
   buildPresetConfig,
   exportConfigYaml,
   parseClashConfig,
@@ -89,6 +90,42 @@ describe('resolveConfig with overlays and providers', () => {
       'GEOSITE,gfw,PROXY',
       'MATCH,DIRECT',
     ]);
+  });
+
+  it('keeps provider downloads out of user routing rules', () => {
+    const { value } = resolveConfig({
+      config: {
+        ...buildPresetConfig([], 'gfw'),
+        'rule-providers': {
+          cdn: { type: 'http', behavior: 'domain', url: 'http://cdn.lists.com/list.txt' },
+          ip: { type: 'http', behavior: 'domain', url: 'http://192.0.2.1/list.txt' },
+        },
+        rules: ['DOMAIN-SUFFIX,lists.com,DIRECT'],
+      },
+      platform: 'chromium',
+      overlay: { rules: ['DOMAIN,x.com,DIRECT'] },
+    });
+    expect(value.rules.map((r) => `${r.origin}: ${r.raw}`)).toEqual([
+      'overlay: DOMAIN,x.com,DIRECT',
+      'config: DOMAIN-SUFFIX,lists.com,DIRECT',
+    ]);
+  });
+
+  it('tests manual proxies in the generated automatic group instead of connecting directly', () => {
+    const config = buildPresetConfig([], 'gfw');
+    const overlay = { proxies: [{ name: 'M', type: 'http', server: 'm.com', port: 8080 }] };
+    const auto = (input: object) =>
+      resolveConfig({ config, platform: 'chromium', ...input }).value.groups.get(AUTO_GROUP)
+        ?.members;
+    expect(auto({ overlay, generated: true })).toEqual(['M']);
+    expect(auto({ generated: true })).toEqual(['DIRECT']);
+    // A profile may use the same group name for its own purpose.
+    expect(auto({ overlay })).toEqual(['DIRECT']);
+
+    const exported = parseClashConfig(
+      exportConfigYaml(config, { overlay, primaryGroup: PRIMARY_GROUP, generated: true }),
+    ).value!;
+    expect(exported['proxy-groups']?.find((g) => g.name === AUTO_GROUP)?.proxies).toEqual(['M']);
   });
 
   it('renames manual proxies that conflict with existing names', () => {
@@ -184,5 +221,17 @@ describe('Export', () => {
     expect(reparsed.proxies?.map((p) => p.name)).toEqual(['M']);
     expect(reparsed['proxy-groups']?.[0]?.proxies?.[0]).toBe('M');
     expect(reparsed.rules?.[0]).toBe('DOMAIN-SUFFIX,a.com,DIRECT');
+  });
+
+  it('keeps notes among custom rules out of routing and exports', () => {
+    const config = buildPresetConfig([], 'gfw');
+    const overlay = { rules: ['# Work', '', 'DOMAIN,a.com,DIRECT', '  # DOMAIN,b.com,DIRECT'] };
+    const { value, diagnostics } = resolveConfig({ config, overlay, platform: 'chromium' });
+    expect(value.rules.filter((r) => r.origin === 'overlay').map((r) => r.raw)).toEqual([
+      'DOMAIN,a.com,DIRECT',
+    ]);
+    expect(diagnostics.filter((d) => d.code === 'rule.invalid')).toEqual([]);
+    const exported = parseClashConfig(exportConfigYaml(config, { overlay })).value;
+    expect(exported?.rules).toEqual(['DOMAIN,a.com,DIRECT', ...config.rules!]);
   });
 });

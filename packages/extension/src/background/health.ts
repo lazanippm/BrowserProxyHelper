@@ -4,7 +4,7 @@
  * url-test selections using tolerance. Space automatic updates at least 60 seconds apart.
  */
 import {
-  parseExpectedStatus,
+  expectedStatus,
   pickUrlTest,
   probeUrl,
   testUrlFor,
@@ -14,6 +14,8 @@ import {
 import type { PlatformPorts } from '../platform/ports.ts';
 import type { Store } from '../storage/store.ts';
 import type { Engine, EngineState } from './engine.ts';
+import type { ProxyAuthTracker } from './proxy-auth.ts';
+import { proxyKey } from './diagnose.ts';
 import { msg } from '../i18n/messages.ts';
 
 const CONCURRENCY = 8;
@@ -27,7 +29,18 @@ export class HealthService {
     private readonly ports: PlatformPorts,
     private readonly store: Store,
     private readonly engine: Engine,
+    private readonly authTracker?: ProxyAuthTracker,
   ) {}
+
+  /** Never attribute another account's response to this node, including a cached Chromium login. */
+  private canProbe(state: EngineState, name: string): boolean {
+    if (!state.compiled.meta.probeTokens[name]) return false;
+    if (this.ports.platform !== 'chromium' || !this.authTracker) return true;
+    const proxy = state.effective.proxies.get(name);
+    if (!proxy || proxy.kind === 'SOCKS5') return true;
+    const key = proxyKey(String(proxy.proxy.server), Number(proxy.proxy.port));
+    return !this.authTracker.keepsOtherLogin(key, state.credentials.get(key));
+  }
 
   /** List testable nodes in a group (the primary group by default), including nested groups. */
   private proxiesOf(effective: EffectiveConfig, group: string, seen = new Set<string>()): string[] {
@@ -57,21 +70,26 @@ export class HealthService {
       this.ports.platform,
     );
     const timeout = group?.timeout ?? 5000;
-    const expected = parseExpectedStatus(group?.expectedStatus) ?? (() => true);
-    const queue = names.filter((n) => state.compiled.meta.probeTokens[n]);
+    const expected = expectedStatus(testUrl, group?.expectedStatus);
+    const queue = names.filter((n) => this.canProbe(state, n));
     const results: Record<string, HealthRecord> = {};
     const worker = async () => {
       for (let name = queue.shift(); name; name = queue.shift()) {
+        if ((await this.engine.state()) !== state) return;
         const token = state.compiled.meta.probeTokens[name]!;
         const result = await this.ports.http.probe(
           probeUrl(testUrl, token, `${this.ports.now()}${Math.random()}`),
           timeout,
         );
+        // The user may have changed exits or profiles while the request was running.
+        if ((await this.engine.state()) !== state || !this.canProbe(state, name)) continue;
         const alive = result.ok && result.status !== undefined && expected(result.status);
+        const failure = alive ? undefined : result.timedOut ? 'timeout' : result.status;
         results[name] = {
           delay: alive ? Math.round(result.ms) : null,
           alive,
           testedAt: this.ports.now(),
+          ...(failure === undefined ? {} : { failure }),
         };
       }
     };
@@ -100,12 +118,22 @@ export class HealthService {
     return changed;
   }
 
-  /** Apply manual test results immediately. */
-  async testGroup(groupName?: string): Promise<void> {
+  /** Test a group, or one proxy with the settings of that group, and apply the results immediately. */
+  async testGroup(groupName?: string, proxyName?: string): Promise<void> {
     const state = await this.engine.state();
     if (!state.settings.enabled) throw new Error(msg('health.disabled'));
+    // The probes would take another route and report a latency that says nothing about the proxy.
+    if (state.applyError) throw new Error(msg('health.inactive', { reason: state.applyError }));
     const group = groupName ?? state.effective.settings.primaryGroup ?? 'GLOBAL';
-    const results = await this.testProxies(state, this.proxiesOf(state.effective, group), group);
+    if (proxyName !== undefined && !this.canProbe(state, proxyName)) {
+      const proxy = state.effective.proxies.get(proxyName);
+      if (proxy?.usable && proxy.kind !== 'DIRECT') {
+        throw new Error(msg('health.loginUnavailable', { proxy: proxyName }));
+      }
+    }
+    const names = proxyName === undefined ? this.proxiesOf(state.effective, group) : [proxyName];
+    const results = await this.testProxies(state, names, group);
+    if ((await this.engine.state()) !== state) return;
     await this.store.mergeHealth(state.profileKey, results);
     const health = await this.store.getHealth(state.profileKey);
     await this.updateUrlTestSelections(state, health);
@@ -115,14 +143,16 @@ export class HealthService {
   /** Test only groups that need periodic checks and rate-limit routing updates. */
   async autoTest(): Promise<void> {
     const state = await this.engine.state();
-    if (!state.settings.enabled || !state.settings.autoTest) return;
+    if (!state.settings.enabled || !state.settings.autoTest || state.applyError) return;
     const now = this.ports.now();
     const names = new Set<string>();
     let groupForUrl = 'GLOBAL';
     for (const group of state.effective.groups.values()) {
       if (!TESTING_TYPES.has(group.type) || group.interval <= 0) continue;
       const health = await this.store.getHealth(state.profileKey);
-      const members = this.proxiesOf(state.effective, group.name);
+      const members = this.proxiesOf(state.effective, group.name).filter((name) =>
+        this.canProbe(state, name),
+      );
       const stale = members.some(
         (m) => !health[m] || now - health[m].testedAt > group.interval * 1000,
       );
@@ -133,6 +163,7 @@ export class HealthService {
     if (!names.size) return;
     const before = await this.store.getHealth(state.profileKey);
     const results = await this.testProxies(state, [...names], groupForUrl);
+    if ((await this.engine.state()) !== state) return;
     await this.store.mergeHealth(state.profileKey, results);
     // Health changes affect failover order in fallback and url-test groups.
     const flipped = Object.entries(results).some(([name, r]) => before[name]?.alive !== r.alive);

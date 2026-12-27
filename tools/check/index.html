@@ -195,6 +195,19 @@
         );
         frame.remove();
 
+        // A frame has an empty document until its page loads.
+        const loading = document.createElement('iframe');
+        loading.src = '/echo';
+        document.body.appendChild(loading);
+        const loadingZone = loading.contentWindow.Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const loadingLanguage = loading.contentWindow.navigator.language;
+        add(
+          'Child frame before it loads',
+          [loadingZone, loadingLanguage],
+          loadingZone === zone && loadingLanguage === language,
+        );
+        loading.remove();
+
         // ── WebRTC ──
         add(
           'RTCPeerConnection',

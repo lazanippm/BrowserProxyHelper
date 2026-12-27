@@ -24,6 +24,24 @@ export interface ParsedRule extends RuleCondition {
 
 export const LOGIC_TYPES = new Set(['AND', 'OR', 'NOT']);
 
+/** Regular expressions may contain commas. In mihomo these rules take no parameters and end with the target. */
+const REGEX_TYPES = new Set(['DOMAIN-REGEX', 'PROCESS-NAME-REGEX', 'PROCESS-PATH-REGEX']);
+
+/** Keep conditions, parameters and whitespace intact when a manual rule target changes. */
+export function replaceRuleTarget(raw: string, rule: ParsedRule, target: string): string {
+  const first = raw.indexOf(',');
+  const payloadEnd = LOGIC_TYPES.has(rule.type) ? matchParen(raw, first + 1) : first;
+  const comma =
+    rule.type === 'MATCH'
+      ? first
+      : REGEX_TYPES.has(rule.type)
+        ? raw.lastIndexOf(',')
+        : raw.indexOf(',', payloadEnd + 1);
+  const begin = raw.indexOf(rule.target, comma + 1);
+  if (comma < 0 || begin < 0) return raw;
+  return raw.slice(0, begin) + target + raw.slice(begin + rule.target.length);
+}
+
 const ALIASES: Record<string, string> = {
   FINAL: 'MATCH',
   'IP-CIDR6': 'IP-CIDR',
@@ -125,6 +143,10 @@ export function parseCondition(text: string): RuleCondition | null {
   }
   if (type === 'MATCH') return { type, payload: '', noResolve: false, src: false };
   if (comma < 0) return null;
+  if (REGEX_TYPES.has(type)) {
+    const pattern = trimmed.slice(comma + 1).trim();
+    return pattern ? { type, payload: pattern, noResolve: false, src: false } : null;
+  }
   const [payload = '', ...params] = trimmed
     .slice(comma + 1)
     .split(',')
@@ -136,6 +158,11 @@ export function parseCondition(text: string): RuleCondition | null {
 }
 
 export type RuleParseResult = { ok: true; rule: ParsedRule } | { ok: false; reason: string };
+
+/** Users can keep notes and blank lines among their custom rules. Neither reaches routing or exports. */
+export function isRuleComment(line: string): boolean {
+  return /^\s*(#|$)/.test(line);
+}
 
 /** Parse a complete rule including its target. */
 export function parseRuleLine(raw: string): RuleParseResult {
@@ -170,6 +197,8 @@ export function parseRuleLine(raw: string): RuleParseResult {
   if (type === 'SUB-RULE') {
     return { ok: false, reason: coreMessage('SUB-RULE is currently unsupported') };
   }
+  if (REGEX_TYPES.has(type) && parts.length > 3)
+    parts.splice(1, parts.length - 2, text.slice(comma + 1, text.lastIndexOf(',')).trim());
   const [, payload = '', target = '', ...params] = parts;
   if (!payload) return { ok: false, reason: coreMessage('Missing match value (PAYLOAD)') };
   if (!target) return { ok: false, reason: coreMessage('Missing rule target (TARGET)') };

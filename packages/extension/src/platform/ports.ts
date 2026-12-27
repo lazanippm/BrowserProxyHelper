@@ -50,12 +50,15 @@ export type ProxyControl =
 /** Apply proxy routing through Chromium PAC or Firefox proxy.onRequest. */
 export interface ProxyDriver {
   readonly platform: Platform;
+  /** Firefox routes only requests to sites the extension may access. Chromium routes everything. */
+  readonly needsSiteAccess: boolean;
   /** Apply the PAC text on Chromium or the routing table on Firefox. */
   apply(table: RoutingTable, pac: string): Promise<void>;
   /** Return control to the browser's system or other proxy settings. */
   release(): Promise<void>;
   getControl(): Promise<ProxyControl>;
   onControlChanged(listener: () => void): () => void;
+  /** The browser could not run the routing table. Affected requests fail instead of connecting directly. */
   onError(listener: (message: string) => void): () => void;
   /**
    * Private windows either follow regular windows (same) or always connect directly (direct).
@@ -64,10 +67,18 @@ export interface ProxyDriver {
   setIncognito(mode: 'same' | 'direct'): Promise<boolean>;
 }
 
+/** Access to every website, which the user can limit after installation. */
+export interface SiteAccessPort {
+  granted(): Promise<boolean>;
+  onChanged(listener: () => void): () => void;
+}
+
 /** Observe browser requests without intercepting them. */
 export interface RequestEvent {
   requestId: string;
   tabId: number;
+  /** The request comes from a private window. */
+  incognito?: boolean;
   url: string;
   method: string;
   type: string;
@@ -77,6 +88,8 @@ export interface RequestEvent {
   error?: string;
   /** IP address the browser connected to. Chromium reports only the first hop (proxy or server). */
   ip?: string;
+  /** Proxy that the connection used, or null for none. Only Firefox reports it. */
+  proxy?: { host: string; port: number } | null;
   fromCache?: boolean;
 }
 
@@ -104,25 +117,33 @@ export interface Credential {
   password: string;
 }
 
+/**
+ * Answer to a proxy login challenge. `cancel` stops the request because our proxy has no working login.
+ * `pass` leaves the challenge to the browser or to whichever extension controls that proxy.
+ */
+export type AuthAnswer = Credential | 'cancel' | 'pass';
+
+export interface Challenger {
+  host: string;
+  port: number;
+}
+
 /** Register onAuthRequired synchronously when creating the adapter. Get credentials from the background on demand. */
 export interface AuthPort {
   /**
-   * Firefox can send credentials at connection time via proxyAuthorizationHeader (ADR-023).
+   * Firefox can send credentials on the first request on a route owned by the extension (ADR-023).
    * Chromium waits for a 407 challenge before sending credentials.
    */
   readonly preemptive: boolean;
   /**
-   * Resolve credentials in the background. A prefetch prepares connection details without a challenge.
+   * Hand over the current credentials by host:port before each routing update. Preemptive adapters add them to
+   * new connections. They cannot ask the engine instead, because it waits for the update in progress.
    */
-  setResolver(
-    resolver: (challenger: {
-      host: string;
-      port: number;
-      prefetch?: boolean;
-    }) => Promise<Credential | undefined>,
-  ): void;
+  setCredentials(credentials: ReadonlyMap<string, Credential>): void;
+  /** Resolve credentials in the background when a proxy sends a challenge. */
+  setResolver(resolver: (challenger: Challenger) => Promise<AuthAnswer>): void;
   /** The adapter cancelled a repeated challenge for the same request after the proxy rejected the credentials. */
-  onRejected(listener: (challenger: { host: string; port: number }) => void): () => void;
+  onRejected(listener: (challenger: Challenger) => void): () => void;
 }
 
 export interface SchedulerPort {
@@ -130,6 +151,8 @@ export interface SchedulerPort {
   schedule(name: string, periodMinutes: number): Promise<void>;
   clear(name: string): Promise<void>;
   onAlarm(listener: (name: string) => void): () => void;
+  /** Start the background with the browser and call the listener. */
+  onBrowserStart(listener: () => void): () => void;
 }
 
 export interface ActionPort {
@@ -148,14 +171,28 @@ export interface TabsPort {
   /** All tabs in regular and private windows. */
   list(): Promise<TabInfo[]>;
   reload(tabId: number): Promise<void>;
+  /** Open the page where users disable other extensions. Firefox does not allow this. */
+  /** Open the browser's list of extensions or, on Chromium, the details of this one. */
+  openExtensions(self?: boolean): Promise<void>;
+}
+
+/** Sites see the exit identity by default. Exact host decisions take precedence over domain trees. */
+export interface IdentityScope {
+  /** Domains and their descendants that keep their real values. */
+  excluded: string[];
+  /** Subtrees below an excluded domain that still see the identity. */
+  kept: string[];
+  /** Hosts that keep their real values without excluding their children. */
+  exactExcluded: string[];
+  /** Hosts that use the identity without changing their children's inherited scope. */
+  exactKept: string[];
 }
 
 /** Identity scripts for the MAIN world (ADR-009). */
 export interface ScriptRegistration {
   /** Run boot, value files and apply in that order. */
   files: string[];
-  /** URL match patterns to exclude from injection. */
-  excludeMatches: string[];
+  scope: IdentityScope;
 }
 
 export interface ScriptPort {
@@ -167,8 +204,8 @@ export interface ScriptPort {
 
 /** Modify request headers with dynamic declarativeNetRequest rules. */
 export interface HeaderPort {
-  /** Set Accept-Language or pass null to restore browser defaults. Skip excludedDomains and their subdomains. */
-  setAcceptLanguage(value: string | null, excludedDomains: string[]): Promise<void>;
+  /** Set Accept-Language for the sites in scope or pass null to restore browser defaults. */
+  setAcceptLanguage(value: string | null, scope: IdentityScope): Promise<void>;
 }
 
 export interface WebRtcSetting {
@@ -185,12 +222,13 @@ export interface PrivacyPort {
   onWebRtcChanged(listener: () => void): () => void;
 }
 
-export interface FetchTextOptions {
+export interface FetchOptions {
   /** Set by a DNR session rule (ADR-017). */
   userAgent?: string;
   headers?: Record<string, string>;
   timeoutMs: number;
-  maxChars?: number;
+  /** Characters, or bytes in binary files. */
+  maxSize?: number;
 }
 
 export interface FetchTextResult {
@@ -199,17 +237,23 @@ export interface FetchTextResult {
   headers: Record<string, string>;
 }
 
+export interface FetchBytesResult {
+  status: number;
+  bytes: Uint8Array;
+}
+
 export interface ProbeResult {
   ok: boolean;
   status?: number;
   /** Milliseconds. */
   ms: number;
-  error?: string;
+  timedOut?: boolean;
 }
 
 /** Network requests from the extension use the current proxy settings. */
 export interface HttpPort {
-  fetchText(url: string, options: FetchTextOptions): Promise<FetchTextResult>;
+  fetchText(url: string, options: FetchOptions): Promise<FetchTextResult>;
+  fetchBytes(url: string, options: FetchOptions): Promise<FetchBytesResult>;
   probe(url: string, timeoutMs: number): Promise<ProbeResult>;
 }
 
@@ -222,6 +266,7 @@ export interface PlatformPorts {
   blobs: BlobStore;
   locks: LockPort;
   proxy: ProxyDriver;
+  siteAccess: SiteAccessPort;
   auth: AuthPort;
   scheduler: SchedulerPort;
   action: ActionPort;

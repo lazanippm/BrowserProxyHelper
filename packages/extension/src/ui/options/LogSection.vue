@@ -2,14 +2,35 @@
 import { registrableDomain } from '@proxyhelper/core';
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { onBackgroundEvent, rpc, type LogEntryView } from '../../messaging/index.ts';
+import { useStatus } from '../composables/useStatus.ts';
 import { errorMessage, formatTime } from '../format.ts';
 import { hintText } from '../hint.ts';
-import { t } from '../i18n.ts';
+import { t, type MessageKey } from '../i18n.ts';
+import { otherExitText, routeExit, routeReason } from '../route.ts';
 
+const TYPES: Record<string, MessageKey | undefined> = {
+  main_frame: 'log.type.page',
+  sub_frame: 'log.type.frame',
+  script: 'log.type.script',
+  stylesheet: 'log.type.style',
+  image: 'log.type.image',
+  font: 'log.type.font',
+  media: 'log.type.media',
+  xmlhttprequest: 'log.type.fetch',
+  ping: 'log.type.ping',
+  other: 'log.type.other',
+};
+const typeName = (type: string) => {
+  const key = TYPES[type];
+  return key ? t(key) : type;
+};
+
+const { status } = useStatus();
 const entries = shallowRef<LogEntryView[]>([]);
 const failuresOnly = ref(false);
 const search = ref('');
 const error = ref<string | null>(null);
+const notice = ref<{ text: string; undo: () => unknown } | null>(null);
 
 const load = async () => {
   try {
@@ -25,17 +46,41 @@ const load = async () => {
 };
 
 const clear = async () => {
-  await rpc('clearLog', {});
+  try {
+    await rpc('clearLog', {});
+  } catch (e) {
+    error.value = errorMessage(e);
+    return;
+  }
   await load();
 };
 
+/** Logged routes stay as they were, so say what changed and offer the way back. */
 const addRule = async (entry: LogEntryView, action: 'proxy' | 'direct') => {
-  await rpc('setSiteRule', { domain: registrableDomain(entry.host), action });
-  await load();
+  const domain = registrableDomain(entry.host);
+  try {
+    const previous = (await rpc('getSiteRules')).find((rule) => rule.domain === domain);
+    // A changed rule lasts as long as before.
+    await rpc('setSiteRule', { domain, action, temporary: previous?.temporary });
+    error.value = null;
+    notice.value = {
+      text: [
+        t(action === 'proxy' ? 'log.proxyAdded' : 'log.directAdded', { domain }),
+        ...(status.value?.mode === 'rule' ? [] : [t('site.smartOnly')]),
+      ].join(' '),
+      undo: async () => {
+        try {
+          await rpc('setSiteRule', previous ?? { domain, action: null });
+          notice.value = null;
+        } catch (e) {
+          error.value = errorMessage(e);
+        }
+      },
+    };
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
 };
-
-const routeText = (entry: LogEntryView) =>
-  entry.route.kind === 'rule' ? (entry.route.rule ?? '') : entry.route.kind;
 
 watch([failuresOnly, search], () => void load());
 let off: (() => void) | undefined;
@@ -51,9 +96,22 @@ onBeforeUnmount(() => off?.());
 <template>
   <section>
     <p class="ph-small ph-muted">{{ t('log.hint') }}</p>
-    <p v-if="error" class="ph-banner error">{{ error }}</p>
+    <p v-if="error" class="ph-banner error" role="alert">{{ error }}</p>
+    <div class="ph-live" role="status" data-testid="log-notice">
+      <p v-if="notice" class="ph-banner info with-action">
+        <span>{{ notice.text }}</span>
+        <button type="button" class="ph-btn ph-small" @click="notice.undo()">
+          {{ t('common.undo') }}
+        </button>
+      </p>
+    </div>
     <div class="ph-card bar">
-      <input v-model="search" class="ph-input wide" :placeholder="t('log.search')" />
+      <input
+        v-model="search"
+        class="ph-input wide"
+        :placeholder="t('log.search')"
+        :aria-label="t('log.search')"
+      />
       <label class="check"
         ><input v-model="failuresOnly" type="checkbox" /> {{ t('log.failuresOnly') }}</label
       >
@@ -71,9 +129,13 @@ onBeforeUnmount(() => off?.());
             <td class="main">
               <div class="url" :title="entry.url">{{ entry.url }}</div>
               <div class="ph-small ph-muted">
-                <span class="ph-tag">{{ entry.type }}</span>
-                {{ entry.outcome === 'error' ? entry.error : entry.statusCode }}
-                · {{ routeText(entry) }} · {{ entry.route.via.join(' → ') || entry.route.pac }}
+                <span class="ph-tag">{{ typeName(entry.type) }}</span>
+                {{ entry.outcome === 'error' ? entry.error : entry.statusCode }} ·
+                <span :title="entry.route.pac">{{ routeExit(entry.route, status) }}</span> ·
+                <span :title="entry.route.rule ?? ''">{{ routeReason(entry.route) }}</span>
+              </div>
+              <div v-if="entry.otherExit" class="hint ph-small" data-testid="log-other-exit">
+                {{ otherExitText(entry.otherExit) }}
               </div>
               <div v-if="entry.hint" class="hint ph-small" data-testid="log-hint">
                 {{ hintText(entry.hint) }}
@@ -83,7 +145,7 @@ onBeforeUnmount(() => off?.());
               <button
                 type="button"
                 class="ph-btn ph-small"
-                :title="t('log.ruleFor', { domain: entry.host })"
+                :title="t('log.ruleFor', { domain: registrableDomain(entry.host) })"
                 @click="addRule(entry, 'proxy')"
               >
                 {{ t('site.alwaysProxy') }}
@@ -91,7 +153,7 @@ onBeforeUnmount(() => off?.());
               <button
                 type="button"
                 class="ph-btn ph-small"
-                :title="t('log.ruleFor', { domain: entry.host })"
+                :title="t('log.ruleFor', { domain: registrableDomain(entry.host) })"
                 @click="addRule(entry, 'direct')"
               >
                 {{ t('site.alwaysDirect') }}
@@ -172,5 +234,10 @@ tr.failed .url {
 tr:hover .actions .ph-btn,
 tr:focus-within .actions .ph-btn {
   opacity: 1;
+}
+@media (hover: none) {
+  .actions .ph-btn {
+    opacity: 1;
+  }
 }
 </style>

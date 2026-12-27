@@ -15,7 +15,8 @@ import {
   stripBom,
 } from '../util/text.ts';
 import { parseShareLinks } from './share-link.ts';
-import { isPlainObject, normalizeConfig, parseYaml } from './yaml.ts';
+import { parseRuleLine } from './rule.ts';
+import { isPlainObject, normalizeConfig, normalizeProxies, parseYaml } from './yaml.ts';
 
 export type SubscriptionFormat = 'clash' | 'base64-links' | 'links' | 'html' | 'empty' | 'unknown';
 
@@ -28,6 +29,52 @@ export interface ParsedSubscription {
 }
 
 const LINK_LINE = /^[a-z0-9+.-]+:\/\//im;
+const CLASH_KEY = /^(proxies|proxy-groups|proxy-providers|rules)\s*:/m;
+
+/** Preserve other protocols for inspection, but reject incomplete browser endpoints. */
+export function hasProxyContent(proxies: ProxyBase[]): boolean {
+  return proxies.some(({ name, type, server, port }) => {
+    if (!name.trim() || !type.trim()) return false;
+    if (type !== 'http' && type !== 'socks5') return true;
+    return (
+      typeof server === 'string' &&
+      server.trim().length > 0 &&
+      typeof port === 'number' &&
+      Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535
+    );
+  });
+}
+
+/** A normalized object can be empty after parsing errors. Keep meaningful partial and rules-only profiles. */
+export function hasProfileContent({ config, proxies }: ParsedSubscription): boolean {
+  if (!config) return hasProxyContent(proxies);
+  if (hasProxyContent(config.proxies ?? [])) return true;
+  if (config.rules?.some((line) => parseRuleLine(line).ok)) return true;
+  if (
+    config['proxy-groups']?.some(
+      (group) =>
+        group.name.trim() &&
+        group.type.trim() &&
+        (group.proxies?.length ||
+          group.use?.length ||
+          group['include-all'] ||
+          group['include-all-proxies'] ||
+          group['include-all-providers'] ||
+          group['empty-fallback']),
+    )
+  )
+    return true;
+  return Object.values(config['proxy-providers'] ?? {}).some(
+    (provider) =>
+      isPlainObject(provider) &&
+      ((typeof provider.url === 'string' && /^https?:\/\/\S+/i.test(provider.url)) ||
+        (provider.type === 'inline' &&
+          hasProxyContent(normalizeProxies(provider.payload, 'payload', new DiagnosticBag()))) ||
+        (provider.type === 'file' && typeof provider.path === 'string' && provider.path.trim())),
+  );
+}
 
 export function parseSubscription(text: string): Result<ParsedSubscription> {
   const bag = new DiagnosticBag();
@@ -79,6 +126,12 @@ export function parseSubscription(text: string): Result<ParsedSubscription> {
       const config = normalizeConfig(raw, bag);
       return { value: { format: 'clash', config, proxies: [] }, diagnostics: bag.items };
     }
+  }
+
+  // Point to the broken line when the text is clearly a Clash configuration.
+  if (CLASH_KEY.test(trimmed) && yaml.diagnostics.some((d) => d.level === 'error')) {
+    bag.merge(yaml.diagnostics);
+    return { value: { ...empty, format: 'unknown' }, diagnostics: bag.items };
   }
 
   bag.error(

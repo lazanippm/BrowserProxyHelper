@@ -3,6 +3,7 @@ import { broadcast, runtimeTransport } from '../shared/runtime-transport.ts';
 import { createAction, createScheduler, createTabs } from '../shared/browser-ui.ts';
 import { createCommands, createMenus, createRequestObserver } from '../shared/events.ts';
 import { createHeaderPort, createPrivacyPort, createScriptPort } from '../shared/identity.ts';
+import { createSiteAccess } from '../shared/site-access.ts';
 import { createLocks, indexedDbBlobs, storageArea } from '../shared/storage.ts';
 import type { Browser } from 'wxt/browser';
 import type { PlatformPorts } from '../ports.ts';
@@ -38,6 +39,7 @@ export function createChromiumPlatform(): PlatformPorts {
     blobs: indexedDbBlobs,
     locks: createLocks(),
     proxy: createChromiumProxyDriver(),
+    siteAccess: createSiteAccess(),
     auth: createChromiumAuth(),
     scheduler: createScheduler(),
     action: createAction(),
@@ -46,7 +48,7 @@ export function createChromiumPlatform(): PlatformPorts {
     requests: createRequestObserver(),
     commands: createCommands(),
     menus: createMenus(),
-    scripts: createScriptPort({ matchOriginAsFallback: true }),
+    scripts: createScriptPort(),
     // @types/chrome declares an enum. The runtime uses these string values.
     headers: createHeaderPort([
       ...RESOURCE_TYPES,

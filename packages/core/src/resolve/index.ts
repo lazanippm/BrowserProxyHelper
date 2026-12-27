@@ -4,7 +4,8 @@
  * The compiler handles runtime selections and health data.
  */
 import { coreMessage, localizedNote } from '../i18n/messages.ts';
-import { duplicateProxyName } from './names.ts';
+import { PRESET_AUTO_NAME, uniqueProxyName } from './names.ts';
+import { autoGroupMembers } from './presets.ts';
 import { proxyUsability, RULE_TYPES, type OutboundKind } from '../capability/registry.ts';
 import { DiagnosticBag, type Result } from '../diagnostics.ts';
 import type {
@@ -17,7 +18,14 @@ import type {
   ProxyProvider,
   RuleProvider,
 } from '../model/types.ts';
-import { LOGIC_TYPES, parseRuleLine, type ParsedRule, type RuleCondition } from '../parse/rule.ts';
+import {
+  isRuleComment,
+  LOGIC_TYPES,
+  parseRuleLine,
+  replaceRuleTarget,
+  type ParsedRule,
+  type RuleCondition,
+} from '../parse/rule.ts';
 import {
   fromPayload,
   inferFormat,
@@ -25,6 +33,7 @@ import {
   type RuleSetBehavior,
 } from '../parse/rule-set.ts';
 import { isBuiltinOutbound, isPlainObject, normalizeProxies } from '../parse/yaml.ts';
+import { isIpLiteral } from '../util/ip.ts';
 import { compileNameFilter, goRegexToJs } from '../util/regex.ts';
 import { asString } from '../util/text.ts';
 
@@ -38,6 +47,16 @@ export interface SiteRule {
   action: 'proxy' | 'direct' | 'reject';
 }
 
+/** Write a site rule as mihomo reads it. Its domain rules skip IP addresses. */
+export function siteRuleLine({ domain, action }: SiteRule, primaryGroup: string | null): string {
+  const target = { proxy: primaryGroup ?? GLOBAL_GROUP, direct: 'DIRECT', reject: 'REJECT' }[
+    action
+  ];
+  if (!isIpLiteral(domain)) return `DOMAIN-SUFFIX,${domain},${target}`;
+  const range = domain.includes(':') ? `IP-CIDR6,${domain}/128` : `IP-CIDR,${domain}/32`;
+  return `${range},${target},no-resolve`;
+}
+
 /** Keep user edits in the overlay so subscription updates preserve them (ADR-003). */
 export interface Overlay {
   rules?: string[];
@@ -47,6 +66,8 @@ export interface Overlay {
 
 export interface EffectiveProxy {
   name: string;
+  /** Original overlay name before resolving profile and provider collisions. */
+  manualName?: string;
   proxy: ProxyBase;
   origin: 'config' | 'provider' | 'manual';
   provider?: string;
@@ -120,6 +141,8 @@ export interface ResolvedSettings {
 
 export interface EffectiveConfig {
   mode: Mode;
+  /** Resolved names in overlay order, independent of group membership. */
+  manualNames: string[];
   proxies: Map<string, EffectiveProxy>;
   groups: Map<string, EffectiveGroup>;
   rules: ResolvedRule[];
@@ -131,9 +154,13 @@ export interface EffectiveConfig {
 export interface ResolveInput {
   config: MihomoConfig;
   overlay?: Overlay;
+  /** Bind an existing custom rule to its original manual node before resolving subscription collisions. */
+  manualRuleTargets?: ReadonlyMap<string, string>;
   /** Downloaded and parsed proxies keyed by provider name. */
   providerProxies?: Record<string, ProxyBase[]>;
   platform: Platform;
+  /** The config comes from buildPresetConfig, so its automatic group also tests manual proxies. */
+  generated?: boolean;
 }
 
 /** Accept mihomo adapter names such as Shadowsocks and Http as well as config type names in exclude-type. */
@@ -144,7 +171,7 @@ const ADAPTER_TYPE: Record<string, string> = {
   socks5: 'socks5',
 };
 
-function headerRecord(value: unknown): Record<string, string> | undefined {
+export function providerHeaders(value: unknown): Record<string, string> | undefined {
   if (!isPlainObject(value)) return undefined;
   const out: Record<string, string> = {};
   for (const [key, raw] of Object.entries(value)) {
@@ -167,6 +194,8 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
   const proxies = new Map<string, EffectiveProxy>();
   const configProxyNames: string[] = [];
   const providerProxyNames: string[] = [];
+  const groupDefs = config['proxy-groups'] ?? [];
+  const groupNames = new Set(groupDefs.map((g) => g.name));
   const addProxy = (
     proxy: ProxyBase,
     origin: EffectiveProxy['origin'],
@@ -174,14 +203,14 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
     provider?: string,
   ): string | null => {
     let name = proxy.name;
-    if (proxies.has(name) || isBuiltinOutbound(name)) {
+    const taken = (candidate: string) =>
+      proxies.has(candidate) || (origin === 'manual' && groupNames.has(candidate));
+    if (taken(name) || isBuiltinOutbound(name)) {
       if (origin === 'config') {
         bag.warn('proxy.duplicate-name', coreMessage('Skipped duplicate proxy {0}', name), path);
         return null;
       }
-      const base = duplicateProxyName(name, origin === 'manual' ? undefined : provider);
-      name = base;
-      for (let i = 2; proxies.has(name); i++) name = `${base} ${i}`;
+      name = uniqueProxyName(name, taken, origin === 'manual' ? undefined : provider);
       bag.info('proxy.renamed', coreMessage('Renamed a duplicate proxy to {0}', name), path);
     }
     const usability = proxyUsability(proxy, platform);
@@ -192,6 +221,7 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
       usable: usability.usable,
     };
     if (provider) entry.provider = provider;
+    if (origin === 'manual') entry.manualName = proxy.name;
     if (usability.usable) entry.kind = usability.kind;
     else entry.reason = usability.reason;
     proxies.set(name, entry);
@@ -219,7 +249,7 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
       interval: Number(provider.interval) > 0 ? Number(provider.interval) : 86400,
     };
     if (provider.url) spec.url = String(provider.url);
-    const header = headerRecord(provider.header);
+    const header = providerHeaders(provider.header);
     if (header) spec.header = header;
     if (spec.type === 'http' && !spec.url) {
       bag.error(
@@ -252,8 +282,6 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
   });
 
   // 2. Expand proxy groups.
-  const groupDefs = config['proxy-groups'] ?? [];
-  const groupNames = new Set(groupDefs.map((g) => g.name));
   const isKnownMember = (name: string) =>
     proxies.has(name) || groupNames.has(name) || (isBuiltinOutbound(name) && name !== 'GLOBAL');
 
@@ -281,6 +309,8 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
       group.members = [...manualNames, ...group.members.filter((m) => !manualNames.includes(m))];
     }
   }
+  const autoGroup = input.generated ? groups.get(PRESET_AUTO_NAME) : undefined;
+  if (autoGroup) autoGroup.members = autoGroupMembers(autoGroup.members, manualNames);
 
   // By default, GLOBAL contains all groups and proxies as in mihomo.
   if (!groups.has(GLOBAL_GROUP)) {
@@ -307,13 +337,24 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
     (isPlainObject(xph.geodata) && xph.geodata['base-url']) || DEFAULT_GEODATA_BASE,
   ).replace(/\/+$/, '');
 
-  const proxyTarget = primaryGroup ?? GLOBAL_GROUP;
+  const aliases = new Map(manualNames.map((name) => [proxies.get(name)!.manualName!, name]));
+  const bindManual = (line: string) => {
+    const node = input.manualRuleTargets?.get(line);
+    const target = node && aliases.get(node);
+    if (!target) return line;
+    const parsed = parseRuleLine(line);
+    return parsed.ok && parsed.rule.target !== target
+      ? replaceRuleTarget(line, parsed.rule, target)
+      : line;
+  };
   const lines: Array<{ raw: string; origin: ResolvedRule['origin'] }> = [
     ...(overlay.siteRules ?? []).map((site) => ({
-      raw: `DOMAIN-SUFFIX,${site.domain},${site.action === 'proxy' ? proxyTarget : site.action === 'direct' ? 'DIRECT' : 'REJECT'}`,
+      raw: siteRuleLine(site, primaryGroup),
       origin: 'site' as const,
     })),
-    ...(overlay.rules ?? []).map((raw) => ({ raw, origin: 'overlay' as const })),
+    ...(overlay.rules ?? [])
+      .filter((line) => !isRuleComment(line))
+      .map((raw) => ({ raw: bindManual(raw), origin: 'overlay' as const })),
     ...(config.rules ?? []).map((raw) => ({ raw, origin: 'config' as const })),
   ];
   const isTarget = (name: string) =>
@@ -392,7 +433,7 @@ export function resolveConfig(input: ResolveInput): Result<EffectiveConfig> {
 
   const mode: Mode = config.mode === 'global' || config.mode === 'direct' ? config.mode : 'rule';
   return {
-    value: { mode, proxies, groups, rules, ruleProviders, proxyProviders, settings },
+    value: { mode, proxies, manualNames, groups, rules, ruleProviders, proxyProviders, settings },
     diagnostics: bag.items,
   };
 }
@@ -510,8 +551,9 @@ function expandGroup(def: ProxyGroup, path: string, ctx: ExpandContext): Effecti
     );
   }
 
-  const filter = def.filter ? compileNameFilter(def.filter) : null;
-  const exclude = def['exclude-filter'] ? compileNameFilter(def['exclude-filter']) : null;
+  // YAML reads a filter such as 2024 as a number.
+  const filter = def.filter ? compileNameFilter(String(def.filter)) : null;
+  const exclude = def['exclude-filter'] ? compileNameFilter(String(def['exclude-filter'])) : null;
   if (filter && !filter.ok)
     bag.warn(
       'group.bad-filter',
@@ -662,7 +704,7 @@ function ruleProviderSpec(
     interval: Number(provider.interval) > 0 ? Number(provider.interval) : 86400,
   };
   if (provider.url) spec.url = String(provider.url);
-  const header = headerRecord(provider.header);
+  const header = providerHeaders(provider.header);
   if (header) spec.header = header;
   if (type === 'inline') spec.payload = Array.isArray(provider.payload) ? provider.payload : [];
   if (type === 'http' && !spec.url)
@@ -678,13 +720,7 @@ function ruleProviderSpec(
       path,
     );
   }
-  if (spec.format === 'mrs') {
-    bag.warn(
-      'rule-provider.mrs',
-      coreMessage('Rules using mrs lists are inactive because the format is currently unsupported'),
-      path,
-    );
-  }
+
   return spec;
 }
 

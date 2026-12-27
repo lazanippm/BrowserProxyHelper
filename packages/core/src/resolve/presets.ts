@@ -39,6 +39,11 @@ export const PRESETS: Record<PresetId, { name: string; description: string; rule
   },
 };
 
+/** Replace the generated DIRECT placeholder once there are manual proxies to test. */
+export function autoGroupMembers(members: string[], manual: string[]): string[] {
+  return manual.length ? [...manual, ...members.filter((name) => name !== 'DIRECT')] : members;
+}
+
 export function isPresetId(value: unknown): value is PresetId {
   return value === 'gfw' || value === 'cn';
 }

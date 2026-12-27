@@ -3,11 +3,35 @@ import type { CommandsPort, MenusPort, RequestEvent, RequestObserver } from '../
 
 /**
  * Observe HTTP, HTTPS, WS and WSS requests in tabs. Skip extension requests and chrome-extension://
- * resources. Register listeners synchronously at creation.
+ * resources. Register listeners synchronously at creation. Only Firefox reports the proxy of a request.
  */
-export function createRequestObserver(): RequestObserver {
+export function createRequestObserver(reportsProxy = false): RequestObserver {
   const listeners = new Set<(event: RequestEvent) => void>();
-  const emit = (event: RequestEvent) => listeners.forEach((l) => l(event));
+  // Chromium does not say which requests come from private windows. Keep closed tabs, whose last requests follow.
+  const privateTabs = new Set<number>();
+  const track = (tab: { id?: number; incognito: boolean }) => {
+    if (tab.incognito && tab.id !== undefined) privateTabs.add(tab.id);
+  };
+  browser.tabs.onCreated.addListener(track);
+  const known = browser.tabs.query({}).then(
+    (tabs) => tabs.forEach(track),
+    () => undefined,
+  );
+  const emit = (
+    event: RequestEvent,
+    {
+      ip,
+      proxyInfo,
+    }: { ip?: string; proxyInfo?: { type: string; host: string; port: number } | null },
+  ) => {
+    if (ip) event.ip = ip;
+    // Firefox describes a direct connection that follows a failed proxy, but not other direct ones.
+    if (reportsProxy) event.proxy = proxyInfo && proxyInfo.type !== 'direct' ? proxyInfo : null;
+    void known.then(() => {
+      if (privateTabs.has(event.tabId)) event.incognito = true;
+      listeners.forEach((l) => l(event));
+    });
+  };
   const filter = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] };
 
   browser.webRequest.onCompleted.addListener((d) => {
@@ -23,8 +47,7 @@ export function createRequestObserver(): RequestObserver {
       statusCode: d.statusCode,
       fromCache: d.fromCache,
     };
-    if (d.ip) event.ip = d.ip;
-    emit(event);
+    emit(event, d);
   }, filter);
 
   browser.webRequest.onErrorOccurred.addListener((d) => {
@@ -40,8 +63,7 @@ export function createRequestObserver(): RequestObserver {
       error: d.error,
       fromCache: d.fromCache,
     };
-    if (d.ip) event.ip = d.ip;
-    emit(event);
+    emit(event, d);
   }, filter);
 
   return {

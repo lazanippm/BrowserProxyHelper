@@ -12,5 +12,6 @@ export function onBackgroundEvent(listener: (event: BackgroundEvent) => void): (
   });
 }
 
+export { requestSiteAccess } from '../platform/shared/site-access.ts';
 export { RpcError } from './client.ts';
 export type * from './contract.ts';

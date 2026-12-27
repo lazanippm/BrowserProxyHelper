@@ -28,6 +28,8 @@ export interface ProxyAuthRecord {
   lastRejectedAt?: number;
   /** HTTP status of the latest authentication warm-up request. */
   warmUpStatus?: number;
+  /** Fingerprint of the login that the browser received last and that the proxy has not refused. */
+  login?: string;
   updatedAt: number;
 }
 

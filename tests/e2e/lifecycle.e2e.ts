@@ -60,4 +60,29 @@ test('The service worker restores the profile, selection, credentials and routes
   await page.close();
 });
 
+test('A routing script the browser cannot run blocks traffic and is reported', async ({
+  context,
+  extensionId,
+  extensionPage,
+  rpc,
+}) => {
+  await rpc('addLocalProfile', { name: 'broken', text: PROFILE });
+  const data = 'function FindProxyForURL() { throw new Error("broken on purpose"); }';
+  await extensionPage.evaluate(
+    (script) =>
+      chrome.proxy.settings.set({
+        value: { mode: 'pac_script', pacScript: { data: script, mandatory: true } },
+      }),
+    data,
+  );
+  const page = await context.newPage();
+  await expect(page.goto(`http://www.broken.test:${PORTS.origin}/echo`)).rejects.toThrow('ERR_');
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.getByTestId('banners')).toContainText('ERR_PAC_SCRIPT_FAILED');
+  await expect(popup.locator('header.hero')).toContainText('Not active');
+  await popup.close();
+  await page.close();
+});
+
 // The rpc fixture sends a message from an extension page. Avoid the serviceWorker fixture because it keeps the old worker handle.

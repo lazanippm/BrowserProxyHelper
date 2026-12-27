@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeBase64Text,
+  utf8Decode,
+  expectedStatus,
   fnv1a,
   globToRegexSource,
   goRegexToJs,
@@ -16,6 +18,23 @@ import {
 } from '../src/index.ts';
 
 describe('base64 / utf8', () => {
+  it('replaces invalid UTF-8 like TextDecoder instead of failing', () => {
+    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    // Lead bytes, continuation bytes and the limits of both occur far more often than in random data.
+    const pool = [
+      0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc2, 0xdf, 0xe0, 0xe6, 0xed,
+    ];
+    pool.push(0xef, 0xf0, 0xf3, 0xf4, 0xf5, 0xff);
+    for (const a of pool)
+      for (const b of pool)
+        for (const c of pool)
+          for (const d of pool) {
+            const bytes = Uint8Array.of(a, b, c, d, 0x41);
+            const text = utf8Decode(bytes);
+            if (text !== decoder.decode(bytes)) expect([...bytes, text]).toEqual([]);
+          }
+  });
+
   it('decodes standard, URL-safe and unpadded Base64 with Chinese characters', () => {
     const text = '中文 vmess://abc';
     const b64 = Buffer.from(text).toString('base64');
@@ -91,6 +110,17 @@ describe('Ports and status codes', () => {
     expect(parseExpectedStatus('200/302')?.(302)).toBe(true);
     expect(parseExpectedStatus('400-503')?.(404)).toBe(true);
     expect(parseExpectedStatus(undefined)?.(500)).toBe(true);
+  });
+  it('does not take a refusal by the proxy for an answer from the test site', () => {
+    const accepts = (url: string, status: number, configured?: string) =>
+      expectedStatus(url, configured)(status);
+    expect(accepts('http://cp.example/generate_204', 204)).toBe(true);
+    expect(accepts('http://cp.example/generate_204?x=1', 403)).toBe(false);
+    expect(accepts('https://cp.example/generate_204', 302)).toBe(false);
+    expect(accepts('http://cp.example/generate_204', 200, '*')).toBe(true);
+    expect(accepts('http://cp.example/generate_204', 200, '200/204')).toBe(true);
+    expect(accepts('http://site.example/?next=/generate_204', 200)).toBe(true);
+    expect(accepts('http://site.example/', 407)).toBe(false);
   });
 });
 

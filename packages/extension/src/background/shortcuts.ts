@@ -17,8 +17,6 @@ const MENU = {
 const NEXT_MODE: Record<Mode, Mode> = { rule: 'global', global: 'direct', direct: 'rule' };
 
 export function setupShortcuts(ports: PlatformPorts, store: Store, engine: Engine): void {
-  const activeUrl = async () => (await ports.tabs.activeTab())?.url ?? null;
-
   ports.commands.onCommand((command) => {
     void (async () => {
       const settings = await store.getSettings();
@@ -29,19 +27,18 @@ export function setupShortcuts(ports: PlatformPorts, store: Store, engine: Engin
         await store.updateSettings({ mode: NEXT_MODE[settings.mode] });
         await engine.request('command');
       } else if (command === 'site-proxy' || command === 'site-direct') {
-        const url = await activeUrl();
-        if (url)
-          await toggleSiteRule(store, engine, url, command === 'site-proxy' ? 'proxy' : 'direct');
+        const tab = await ports.tabs.activeTab();
+        if (tab)
+          await toggleSiteRule(store, engine, tab, command === 'site-proxy' ? 'proxy' : 'direct');
       }
     })();
   });
 
   ports.menus.onClicked((id, tab: TabInfo | null) => {
-    const url = tab?.url;
-    if (!url || !/^https?:\/\//i.test(url)) return;
-    if (id === MENU.proxy) void toggleSiteRule(store, engine, url, 'proxy');
-    else if (id === MENU.direct) void toggleSiteRule(store, engine, url, 'direct');
-    else if (id === MENU.follow) void setSiteRule(store, engine, new URL(url).hostname, null);
+    if (!tab || !/^https?:\/\//i.test(tab.url)) return;
+    if (id === MENU.proxy) void toggleSiteRule(store, engine, tab, 'proxy');
+    else if (id === MENU.direct) void toggleSiteRule(store, engine, tab, 'direct');
+    else if (id === MENU.follow) void setSiteRule(store, engine, new URL(tab.url).hostname, null);
   });
 
   // Menu labels depend on the saved language, which is available after the first build.

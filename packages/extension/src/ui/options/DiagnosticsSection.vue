@@ -1,57 +1,71 @@
 <script setup lang="ts">
-import { onMounted, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { rpc, type ProfileDetail } from '../../messaging/index.ts';
 import StatusBanners from '../components/StatusBanners.vue';
 import { useStatus } from '../composables/useStatus.ts';
+import { errorMessage } from '../format.ts';
 import { t } from '../i18n.ts';
 
-const { status, error, act } = useStatus();
+const { status, error, busy, act } = useStatus();
 const detail = shallowRef<ProfileDetail | null>(null);
-const filter = ref<'all' | 'error' | 'warn' | 'info'>('all');
+const LEVELS = ['all', 'error', 'warn', 'info'] as const;
+const filter = ref<(typeof LEVELS)[number]>('all');
 
-onMounted(async () => {
-  const s = await rpc('getStatus');
-  detail.value = await rpc('getProfile', { id: s.profile.id });
+const shown = computed(() =>
+  (detail.value?.diagnostics ?? []).filter(
+    (d) => filter.value === 'all' || d.level === filter.value,
+  ),
+);
+
+// Rule sets finish downloading and profiles change while this page is open.
+watch(status, async (next) => {
+  if (!next) return;
+  try {
+    detail.value = await rpc('getProfile', { id: next.profile.id });
+  } catch (e) {
+    error.value = errorMessage(e);
+  }
 });
 </script>
 
 <template>
   <section>
     <StatusBanners v-if="status" :status="status" :error="error" />
+    <p v-else-if="error" class="ph-banner error" role="alert">{{ error }}</p>
     <div class="ph-card">
       <div class="bar">
-        <select v-model="filter" class="ph-select">
-          <option value="all">all</option>
-          <option value="error">error</option>
-          <option value="warn">warn</option>
-          <option value="info">info</option>
+        <select v-model="filter" class="ph-select" :aria-label="t('diagnostics.filter')">
+          <option v-for="level in LEVELS" :key="level" :value="level">
+            {{ t(`diagnostics.${level}`) }}
+          </option>
         </select>
         <button
           type="button"
           class="ph-btn"
+          :disabled="!!busy"
           @click="act('providers', () => rpc('refreshProviders'))"
         >
           {{ t('diagnostics.refresh') }}
         </button>
       </div>
       <ul v-if="detail" class="list" data-testid="diagnostics">
-        <li
-          v-for="(d, i) in detail.diagnostics.filter((x) => filter === 'all' || x.level === filter)"
-          :key="i"
-          class="row"
-          :class="d.level"
-        >
-          <span class="ph-tag">{{ d.level }}</span>
+        <li v-for="(d, i) in shown" :key="i" class="row" :class="d.level">
+          <span class="ph-tag">{{ t(`diagnostics.${d.level}`) }}</span>
           <span class="message">{{ d.message }}</span>
           <span class="ph-small ph-muted">{{ d.path ?? '' }}</span>
         </li>
-        <li v-if="!detail.diagnostics.length" class="ph-muted">{{ t('diagnostics.none') }}</li>
+        <li v-if="!shown.length" class="ph-muted">
+          {{ t(detail.diagnostics.length ? 'diagnostics.noMatch' : 'diagnostics.none') }}
+        </li>
       </ul>
     </div>
   </section>
 </template>
 
 <style scoped>
+.banners {
+  margin-bottom: 12px;
+}
 .bar {
   display: flex;
   gap: 8px;
@@ -80,6 +94,7 @@ onMounted(async () => {
 }
 .message {
   flex: 1;
-  word-break: break-all;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 </style>

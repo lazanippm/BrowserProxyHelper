@@ -5,12 +5,18 @@ import https from 'node:https';
 import net from 'node:net';
 import { listen, splitHostPort } from './util.ts';
 
+interface Login {
+  username: string;
+  password: string;
+}
+
 export interface HttpProxyOptions {
   name: string;
   port: number;
   /** Source address (127.0.0.x) used to identify the route at the origin. */
   localAddress: string;
-  auth?: { username: string; password: string };
+  /** Accepted logins. A gateway can offer several exits this way. */
+  auth?: Login[];
   /**
    * Status to return when credentials are missing. The default is 407. Set 403 to simulate a proxy
    * that skips the challenge. Without a 407, the browser will not send credentials.
@@ -27,8 +33,12 @@ export interface HttpProxyStats {
   connects: number;
   /** Number of 407 responses. */
   challenges: number;
-  /** Number of requests with an invalid Proxy-Authorization header. */
+  /** Refusals per request URL or CONNECT destination, excluding unrelated browser traffic. */
+  refusals: Map<string, number>;
+  /** Number of requests with an invalid or, on a proxy without authentication, any Proxy-Authorization header. */
   badCredentials: number;
+  /** User name of the latest accepted request for each URL and of the latest tunnel to each host:port. */
+  users: Map<string, string>;
 }
 
 export interface HttpProxy {
@@ -42,21 +52,34 @@ const HOP_BY_HOP = ['proxy-authorization', 'proxy-connection', 'connection', 'ke
 
 export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpProxy> {
   const resolveHost = options.resolve ?? (() => '127.0.0.1');
-  const stats: HttpProxyStats = { requests: 0, connects: 0, challenges: 0, badCredentials: 0 };
-  const expected = options.auth
-    ? `Basic ${Buffer.from(`${options.auth.username}:${options.auth.password}`).toString('base64')}`
-    : undefined;
+  const stats: HttpProxyStats = {
+    requests: 0,
+    connects: 0,
+    challenges: 0,
+    refusals: new Map(),
+    badCredentials: 0,
+    users: new Map(),
+  };
+  const users = new Map(
+    options.auth?.map(({ username, password }) => [
+      `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+      username,
+    ]),
+  );
 
   const missingStatus = options.missingAuthStatus ?? 407;
   const statusText = missingStatus === 407 ? 'Proxy Authentication Required' : 'Forbidden';
 
   /** Return true on successful authentication. Otherwise record the failure and return false. */
   const authorize = (req: http.IncomingMessage): boolean => {
-    if (!expected) return true;
     const given = req.headers['proxy-authorization'];
-    if (given === expected) return true;
+    const user = users.get(given ?? '');
+    if (given !== undefined && user === undefined) stats.badCredentials++;
+    if (user !== undefined) stats.users.set(req.url ?? '', user);
+    if (!users.size || user !== undefined) return true;
     stats.challenges++;
-    if (given) stats.badCredentials++;
+    const target = req.url ?? '';
+    stats.refusals.set(target, (stats.refusals.get(target) ?? 0) + 1);
     return false;
   };
 
@@ -116,12 +139,17 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   server.on('connect', (req: http.IncomingMessage, client: net.Socket, head: Buffer) => {
     stats.connects++;
     if (!authorize(req)) {
+      // A client may reset a refused tunnel before the response finishes.
+      client.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ECONNRESET') throw error;
+      });
       client.end(
         `HTTP/1.1 ${missingStatus} ${statusText}\r\n` +
           'Proxy-Authenticate: Basic realm="ph-test"\r\nContent-Length: 0\r\n\r\n',
       );
       return;
     }
+
     const { host, port } = splitHostPort(req.url ?? '', 443);
     const upstream = net.connect(
       { host: resolveHost(host), port, localAddress: options.localAddress },

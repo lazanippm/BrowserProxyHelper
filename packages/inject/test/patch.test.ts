@@ -114,42 +114,43 @@ describe('Time zone patches match native behavior', () => {
   }
 });
 
-describe('Native function appearance', () => {
-  const LOOK = `(() => {
-    const fnInfo = (fn) => fn === undefined ? null : [
-      fn.name, fn.length, Function.prototype.toString.call(fn), 'prototype' in fn,
-      Object.getOwnPropertyNames(fn).sort().join(','),
-      (() => { try { new fn(); return 'constructed'; } catch (e) { return e.constructor.name; } })(),
-    ];
-    const desc = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return d && [d.writable, d.enumerable, d.configurable, typeof d.get, typeof d.value]; };
-    const methods = ['getHours', 'setHours', 'setMilliseconds', 'getTimezoneOffset', 'toString', 'toTimeString',
-      'toLocaleString', 'getYear', 'setYear'];
-    class Sub extends Date {}
-    return {
-      methods: methods.map((m) => [m, fnInfo(Date.prototype[m]), desc(Date.prototype, m)]),
-      parse: fnInfo(Date.parse),
-      date: [Function.prototype.toString.call(Date), Date.name, Date.length, typeof Date,
-        Date.prototype.constructor === Date, new Date() instanceof Date, Object.getOwnPropertyNames(Date).sort().join(','),
-        desc(globalThis, 'Date'), String(Date), Date.prototype.constructor.name],
-      sub: [new Sub(0) instanceof Sub, new Sub(0) instanceof Date, Object.getPrototypeOf(new Sub(0)) === Sub.prototype],
-      toStringItself: fnInfo(Function.prototype.toString),
-      dtf: [Function.prototype.toString.call(Intl.DateTimeFormat), Intl.DateTimeFormat.name, Intl.DateTimeFormat.length,
-        Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat, new Intl.DateTimeFormat() instanceof Intl.DateTimeFormat,
-        desc(Intl, 'DateTimeFormat'), typeof Intl.DateTimeFormat.supportedLocalesOf],
-      numberToLocale: fnInfo(Number.prototype.toLocaleString),
-      localeCompare: fnInfo(String.prototype.localeCompare),
-      errors: [
-        (() => { try { Date.prototype.getHours.call({}); } catch (e) { return [e.constructor.name, e.message]; } })(),
-        (() => { try { Date.prototype.toString.call(1); } catch (e) { return [e.constructor.name, e.message]; } })(),
-        (() => { try { Function.prototype.toString.call({}); } catch (e) { return e.constructor.name; } })(),
-        (() => { try { new Date(Symbol()); } catch (e) { return e.constructor.name; } })(),
-        (() => { try { new Date(1n); } catch (e) { return e.constructor.name; } })(),
-        (() => { try { Intl.ListFormat(); } catch (e) { return e.constructor.name; } })(),
-      ],
-      temporal: typeof Temporal === 'undefined' ? null : fnInfo(Temporal.Now.timeZoneId),
-    };
-  })()`;
+/** How the built-ins look to a page. */
+const LOOK = `(() => {
+  const fnInfo = (fn) => fn === undefined ? null : [
+    fn.name, fn.length, Function.prototype.toString.call(fn), 'prototype' in fn,
+    Object.getOwnPropertyNames(fn).sort().join(','),
+    (() => { try { new fn(); return 'constructed'; } catch (e) { return e.constructor.name; } })(),
+  ];
+  const desc = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return d && [d.writable, d.enumerable, d.configurable, typeof d.get, typeof d.value]; };
+  const methods = ['getHours', 'setHours', 'setMilliseconds', 'getTimezoneOffset', 'toString', 'toTimeString',
+    'toLocaleString', 'getYear', 'setYear'];
+  class Sub extends Date {}
+  return {
+    methods: methods.map((m) => [m, fnInfo(Date.prototype[m]), desc(Date.prototype, m)]),
+    parse: fnInfo(Date.parse),
+    date: [Function.prototype.toString.call(Date), Date.name, Date.length, typeof Date,
+      Date.prototype.constructor === Date, new Date() instanceof Date, Object.getOwnPropertyNames(Date).sort().join(','),
+      desc(globalThis, 'Date'), String(Date), Date.prototype.constructor.name],
+    sub: [new Sub(0) instanceof Sub, new Sub(0) instanceof Date, Object.getPrototypeOf(new Sub(0)) === Sub.prototype],
+    toStringItself: fnInfo(Function.prototype.toString),
+    dtf: [Function.prototype.toString.call(Intl.DateTimeFormat), Intl.DateTimeFormat.name, Intl.DateTimeFormat.length,
+      Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat, new Intl.DateTimeFormat() instanceof Intl.DateTimeFormat,
+      desc(Intl, 'DateTimeFormat'), typeof Intl.DateTimeFormat.supportedLocalesOf],
+    numberToLocale: fnInfo(Number.prototype.toLocaleString),
+    localeCompare: fnInfo(String.prototype.localeCompare),
+    errors: [
+      (() => { try { Date.prototype.getHours.call({}); } catch (e) { return [e.constructor.name, e.message]; } })(),
+      (() => { try { Date.prototype.toString.call(1); } catch (e) { return [e.constructor.name, e.message]; } })(),
+      (() => { try { Function.prototype.toString.call({}); } catch (e) { return e.constructor.name; } })(),
+      (() => { try { new Date(Symbol()); } catch (e) { return e.constructor.name; } })(),
+      (() => { try { new Date(1n); } catch (e) { return e.constructor.name; } })(),
+      (() => { try { Intl.ListFormat(); } catch (e) { return e.constructor.name; } })(),
+    ],
+    temporal: typeof Temporal === 'undefined' ? null : fnInfo(Temporal.Now.timeZoneId),
+  };
+})()`;
 
+describe('Native function appearance', () => {
   it('replacement functions and constructors match native ones in the same realm', async () => {
     const expected = nativeRealm().json(LOOK);
     const patched = await patchedRealm({ tz: 'America/New_York', langs: ['en-US'] });
@@ -218,6 +219,72 @@ describe('Native function appearance', () => {
       ],
       [],
     ]);
+  });
+});
+
+describe('Windows that have not loaded yet', () => {
+  /** The page can hand out one window, as an iframe element and window.open do. */
+  const PARENT = `${BROWSER_SETUP}
+    globalThis.Document = class Document { get defaultView() { return child; } };
+    globalThis.HTMLIFrameElement = class HTMLIFrameElement {
+      get contentWindow() { return child; }
+      get contentDocument() { return new Document(); }
+    };
+    globalThis.open = function open() { return child; };
+  `;
+  const childRealm = (protocol: string) => {
+    const child = nativeRealm(
+      `${BROWSER_SETUP} globalThis.document = {}; globalThis.location = { protocol: '${protocol}' };`,
+    );
+    return { child, window: child.run<object>('globalThis') };
+  };
+  const VALUES = `[Intl.DateTimeFormat().resolvedOptions().timeZone, new Date(0).getHours(),
+    navigator.language, navigator.languages, (1234.5).toLocaleString()]`;
+  const TOKYO = ['Asia/Tokyo', 9, 'de-DE', ['de-DE', 'de'], '1.234,5'];
+  const config = { tz: 'Asia/Tokyo', langs: ['de-DE', 'de'], setup: PARENT };
+
+  it.each([
+    'new HTMLIFrameElement().contentWindow',
+    'new HTMLIFrameElement().contentDocument.defaultView',
+    'open()',
+  ])('%s returns a window with the same identity', async (code) => {
+    const parent = await patchedRealm(config);
+    const { child, window } = childRealm('about:');
+    (parent.context as Record<string, unknown>).child = window;
+    const real = child.json(VALUES);
+    expect(real).not.toEqual(TOKYO);
+    expect(parent.run(code)).toBe(window);
+    expect(child.json(VALUES)).toEqual(TOKYO);
+    expect(child.json(LOOK)).toEqual(nativeRealm(BROWSER_SETUP).json(LOOK));
+    // Nothing may show that another realm supplied the code.
+    expect(
+      child.json(`[Date.prototype.getHours instanceof Function, Date instanceof Function,
+          navigator.languages instanceof Array, Function.prototype.toString instanceof Function]`),
+    ).toEqual([true, true, true, true]);
+
+    // Browsers can keep the window when the page loads and run the content scripts in it.
+    child.run('globalThis.first = Date.prototype.getHours');
+    child.run('globalThis.__ph_cfg = { langs: ["de-DE", "de"], tz: "Asia/Tokyo" };');
+    child.run(await applyScript());
+    expect(child.json(VALUES)).toEqual(TOKYO);
+    expect(child.json(LOOK)).toEqual(nativeRealm(BROWSER_SETUP).json(LOOK));
+    expect(child.json('first.call(new Date(0))')).toBe(9);
+    expect(child.run(`'__ph_cfg' in globalThis`)).toBe(false);
+  });
+
+  it('leaves loaded pages to the content scripts, and other origins alone', async () => {
+    const parent = await patchedRealm(config);
+    const { child, window } = childRealm('https:');
+    const real = child.json(VALUES);
+    (parent.context as Record<string, unknown>).child = window;
+    expect(parent.run('open()')).toBe(window);
+    expect(child.json(VALUES)).toEqual(real);
+
+    parent.run(`child = Object.defineProperty({}, 'location', {
+      get() { throw new Error('Blocked a frame with another origin'); },
+    })`);
+    expect(parent.run('open() === child')).toBe(true);
+    expect(parent.run('child = null; open()')).toBeNull();
   });
 });
 

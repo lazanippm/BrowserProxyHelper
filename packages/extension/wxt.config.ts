@@ -37,7 +37,7 @@ export default defineConfig({
         'unlimitedStorage',
         'alarms',
         'webRequest',
-        // Proxy authentication uses webRequestAuthProvider (asyncBlocking) on Chromium and webRequestBlocking on Firefox.
+        // Supply proxy credentials through webRequestAuthProvider (asyncBlocking) on Chromium and webRequestBlocking on Firefox.
         firefox ? 'webRequestBlocking' : 'webRequestAuthProvider',
         'declarativeNetRequest',
         'contextMenus',
@@ -47,6 +47,13 @@ export default defineConfig({
         'privacy',
       ],
       host_permissions: ['<all_urls>'],
+      // Firefox adds upgrade-insecure-requests to its default policy, which breaks HTTP subscriptions,
+      // latency tests and exit lookups. This is the Chromium default.
+      ...(firefox
+        ? {
+            content_security_policy: { extension_pages: "script-src 'self'; object-src 'self'" },
+          }
+        : {}),
       commands: {
         'toggle-enabled': {
           description: '__MSG_cmdToggle__',

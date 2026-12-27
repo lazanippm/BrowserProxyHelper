@@ -3,6 +3,7 @@
  * Read the config once and keep it stable for the lifetime of the page to prevent inconsistent results.
  */
 import type { IdentityConfig } from './config.ts';
+import { patchFrames } from './frames.ts';
 import { patchIntl, patchLocaleMethods, patchTemporalNow } from './locale/intl-patch.ts';
 import { patchNavigator } from './locale/navigator-patch.ts';
 import { installToStringMask } from './mask.ts';
@@ -41,7 +42,11 @@ export interface InstallResult {
   hideWebRtc: boolean;
 }
 
-export function installIdentity(config: IdentityConfig): InstallResult {
+/** Patch this realm. `installInto` does the same for the window of a frame or a popup. */
+export function installIdentity(
+  config: IdentityConfig,
+  installInto?: (realm: typeof globalThis) => void,
+): InstallResult {
   // Read the actual values before the Intl patches start returning the target values.
   const native = resolvedOptions(createDateTimeFormat(undefined, {}));
   const timeZone = config.timezone ? canonicalTimeZone(config.timezone) : undefined;
@@ -52,7 +57,9 @@ export function installIdentity(config: IdentityConfig): InstallResult {
   if (locales) result.locales = locales;
   if (!timeZone && !locales && !hide) return result;
 
-  installToStringMask(globalThis);
+  // A window that patchFrames prepared can stay when its page loads. Patching it again changes nothing for the page.
+  installToStringMask();
+  if (installInto) patchFrames(installInto);
   if (timeZone || locales) {
     const defaults: Defaults = { timeZone, locales };
     patchIntl(defaults);
@@ -64,9 +71,9 @@ export function installIdentity(config: IdentityConfig): InstallResult {
       now: dateNow(),
       defaults,
     });
-    if (timeZone) patchTemporalNow(timeZone);
-    if (locales) patchNavigator(locales);
   }
+  if (timeZone) patchTemporalNow(timeZone);
+  if (locales) patchNavigator(locales);
   if (hide) hideWebRtc();
   return result;
 }

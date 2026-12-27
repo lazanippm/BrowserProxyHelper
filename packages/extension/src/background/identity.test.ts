@@ -1,8 +1,10 @@
 import { compileRouting, parseSubscription, resolveConfig } from '@proxyhelper/core';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, type Settings } from '../storage/schema.ts';
-import type { EngineState } from './engine.ts';
-import { planIdentity, webRtcPolicyFor } from './identity.ts';
+import type { PlatformPorts } from '../platform/ports.ts';
+import { DEFAULT_SETTINGS, type IdentityRecord, type Settings } from '../storage/schema.ts';
+import type { Store } from '../storage/store.ts';
+import type { Engine, EngineState } from './engine.ts';
+import { IdentityService, planIdentity, webRtcPolicyFor } from './identity.ts';
 import { groupViews, statusView } from './views.ts';
 
 const flag = (code: string) =>
@@ -31,6 +33,7 @@ function stateOf(options: {
   settings?: Partial<Settings>;
   selected?: string;
   control?: EngineState['control'];
+  siteAccess?: EngineState['siteAccess'];
 }): EngineState {
   const config = parseSubscription(YAML).value.config!;
   const effective = resolveConfig({ config, platform: 'chromium' }).value;
@@ -57,6 +60,8 @@ function stateOf(options: {
     pac: '',
     hash: '',
     control: options.control ?? 'controlled_by_this_extension',
+    siteAccess: options.siteAccess ?? 'all',
+    privateWindows: 'same',
     appliedAt: null,
     credentials: new Map(),
   };
@@ -117,10 +122,28 @@ describe('planIdentity', () => {
   });
 
   it('excludes both configured domains and domains explicitly routed directly', () => {
-    expect(plan(stateOf({})).excludedDomains).toEqual([
-      'challenges.cloudflare.com',
+    expect(plan(stateOf({})).scope).toMatchObject({
+      excluded: ['challenges.cloudflare.com', 'local', 'bank.example'],
+      exactExcluded: ['localhost', 'exact.example'],
+    });
+  });
+
+  it('reads pasted URLs and drops entries that would invalidate the script registration', () => {
+    const exclude = [
+      'https://user@www.Pasted.example:8443/login?next=/',
+      '*.wild.example',
+      'https://b\u00fccher.example/',
+      'two words',
+      'mid*dle.example',
+      '10.0.0.0/8',
+      '[::1]',
+    ];
+    expect(plan(stateOf({ identity: { exclude } })).scope.excluded).toEqual([
+      'www.pasted.example',
+      'wild.example',
+      'xn--bcher-kva.example',
+      'local',
       'bank.example',
-      'exact.example',
     ]);
   });
 
@@ -130,6 +153,78 @@ describe('planIdentity', () => {
     ).toMatchObject({
       hideWebRtc: true,
     });
+  });
+});
+
+describe('IdentityService', () => {
+  /** Run the service for one state against a browser that records what pages get. */
+  function setup(state: EngineState) {
+    const pages = { scripts: false, header: null as string | null };
+    const browser = { rejects: false, events: 0, pages };
+    let record: IdentityRecord | undefined;
+    const ports = {
+      now: () => 1_700_000_000_000,
+      requests: { onRequest: () => () => undefined },
+      privacy: { getWebRtc: () => Promise.resolve(null) },
+      scripts: {
+        timeZones: () => Promise.resolve(new Set(['Asia/Tokyo'])),
+        setIdentityScripts: (registration: unknown) => {
+          pages.scripts = false;
+          if (registration && browser.rejects) return Promise.reject(new Error('Invalid host'));
+          pages.scripts = !!registration;
+          return Promise.resolve();
+        },
+      },
+      headers: {
+        setAcceptLanguage: (value: string | null) => Promise.resolve(void (pages.header = value)),
+      },
+    } as unknown as PlatformPorts;
+    const store = {
+      getIdentityRecord: () => Promise.resolve(record),
+      setIdentityRecord: (next: IdentityRecord) => Promise.resolve(void (record = next)),
+      getLookups: () => Promise.resolve({}),
+    } as unknown as Store;
+    const engine = { state: () => Promise.resolve(state) } as unknown as Engine;
+    const service = new IdentityService(ports, store, engine, () => void browser.events++);
+    return { service, browser, pages };
+  }
+
+  it('shows real values, sends real headers and retries after the browser rejects the scripts', async () => {
+    const { service, browser, pages } = setup(stateOf({}));
+    browser.rejects = true;
+    pages.header = 'ja-JP,ja;q=0.9';
+
+    let view = await service.view();
+    expect(view.applied).toBeNull();
+    expect(view.problems.join()).toContain('Invalid host');
+    expect(pages).toEqual({ scripts: false, header: null });
+
+    // Every view retries, but only changes reach open pages. Otherwise they would reload the view forever.
+    await service.view();
+    expect(browser.events).toBe(1);
+
+    browser.rejects = false;
+    view = await service.view();
+    expect(view.applied?.timezone).toBe('Asia/Tokyo');
+    expect(view.problems).toEqual([]);
+    expect(pages).toEqual({ scripts: true, header: 'ja-JP,ja;q=0.9' });
+    expect(browser.events).toBe(2);
+  });
+
+  it('stops claiming the identity while the user limits website access', async () => {
+    const state = stateOf({});
+    const { service, browser, pages } = setup(state);
+    expect((await service.view()).applied?.timezone).toBe('Asia/Tokyo');
+
+    state.siteAccess = 'limited';
+    const view = await service.view();
+    expect(view).toMatchObject({ applied: null, siteAccess: 'limited' });
+    // Sites that remain accessible still get it.
+    expect(pages).toEqual({ scripts: true, header: 'ja-JP,ja;q=0.9' });
+
+    state.siteAccess = 'all';
+    expect((await service.view()).applied?.timezone).toBe('Asia/Tokyo');
+    expect(browser.events).toBe(3);
   });
 });
 
@@ -161,7 +256,7 @@ describe('Node flags in status views', () => {
       ['unknown-node', undefined],
       ['DIRECT', undefined],
     ]);
-    const status = statusView(state, {}, [], 'chromium');
+    const status = statusView(state, {}, { downloading: [], failures: {} }, 'chromium');
     expect(status.exit).toBe('美国 纽约');
     expect(status.exitRegion).toBe('US');
   });

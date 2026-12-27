@@ -4,7 +4,7 @@
  */
 import { createRuntime, type RoutingTable } from '../runtime/index.ts';
 import { parseUri } from '../util/uri.ts';
-import type { CompileMeta } from './index.ts';
+import type { CompileMeta, RuleMeta } from './index.ts';
 
 const runtime = createRuntime();
 
@@ -16,7 +16,7 @@ export interface Explanation {
   kind: ExplainKind;
   ruleIndex: number | null;
   rule: string | null;
-  origin: 'site' | 'overlay' | 'config' | null;
+  origin: RuleMeta['origin'] | null;
   /** Group or proxy selected by the rule or by global mode. */
   target: string | null;
   /** Names in order from the outer group through subgroups to the proxy. */

@@ -14,9 +14,13 @@ export function coreMessage(message: keyof typeof zhCN, ...values: unknown[]): s
   return template.replace(/\{(\d+)\}/g, (_, index: string) => String(values[Number(index)]));
 }
 
-/** Registry notes stay in English for documentation. Translate those shown in diagnostics. */
+/**
+ * Registry notes stay in English for documentation. Translate those shown in diagnostics and drop
+ * references such as (ADR-008) that only help readers of the documentation.
+ */
 export function localizedNote(note: string | undefined): string {
   if (!note) return coreMessage('Unsupported');
-  if (language === 'zh-CN' && Object.hasOwn(zhCN, note)) return zhCN[note as keyof typeof zhCN];
-  return note;
+  const text =
+    language === 'zh-CN' && Object.hasOwn(zhCN, note) ? zhCN[note as keyof typeof zhCN] : note;
+  return text.replace(/\s*[(（](COMPAT |ADR-|S\d)[^)）]*[)）]/g, '');
 }

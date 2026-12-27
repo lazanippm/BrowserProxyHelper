@@ -3,6 +3,9 @@
  * ProxyInfo objects for Firefox proxy.onRequest. These pure functions need no browser APIs.
  */
 
+import { fnv1a } from '@proxyhelper/core';
+import type { HttpHeader } from './types.ts';
+
 export interface ProxyInfo {
   type: 'direct' | 'http' | 'https' | 'socks';
   host?: string;
@@ -11,8 +14,10 @@ export interface ProxyInfo {
   password?: string;
   /** Let the SOCKS proxy resolve hostnames to avoid local DNS queries, as in Chromium SOCKS5. */
   proxyDNS?: boolean;
-  /** Send this Proxy-Authorization header when connecting to HTTP or HTTPS proxies (ADR-023). */
+  /** Proxy-Authorization for proxies with TLS. Firefox 162 ignores it for other HTTP proxies (ADR-023). */
   proxyAuthorizationHeader?: string;
+  /** Firefox otherwise uses an open tunnel again after its login has changed. */
+  connectionIsolationKey?: string;
 }
 
 export interface Endpoint {
@@ -56,6 +61,9 @@ export function toProxyInfo(
     }
     const info: ProxyInfo = { type: parsed.type, host: parsed.host, port: parsed.port };
     const credential = credentials(parsed.host.toLowerCase(), parsed.port);
+    if (credential) {
+      info.connectionIsolationKey = fnv1a(`${credential.username}\n${credential.password}`);
+    }
     if (parsed.type === 'socks') {
       info.proxyDNS = true;
       // Firefox accepts SOCKS5 credentials only through ProxyInfo.
@@ -81,17 +89,26 @@ export function basicAuthorization(username: string, password: string): string {
   return `Basic ${btoa(binary)}`;
 }
 
-/** Deduplicate endpoints, lowercase hosts and strip IPv6 brackets before prefetching credentials on each update. */
-export function proxyEndpoints(table: unknown): Array<{ host: string; port: number }> {
-  const found = new Map<string, { host: string; port: number }>();
-  const pattern = /\b(?:PROXY|HTTPS?|SOCKS5?) (\[[^\]]+\]|[^\s:;"]+):(\d+)/g;
-  for (const entry of JSON.stringify(table).matchAll(pattern)) {
-    const raw = entry[1]!;
-    const host = (raw.startsWith('[') ? raw.slice(1, -1) : raw).toLowerCase();
-    const port = Number(entry[2]);
-    found.set(`${host}:${port}`, { host, port });
+/**
+ * Give an HTTP or HTTPS proxy its credentials, or return undefined to leave the request alone. Firefox uses
+ * proxyAuthorizationHeader only for proxies with TLS. Remove an existing header, so that a request repeated through
+ * another route never carries the credentials of the previous proxy.
+ */
+export function withProxyAuthorization(
+  headers: HttpHeader[],
+  proxy: { type: string; host: string; port: number } | null | undefined,
+  credentials: (host: string, port: number) => { username: string; password: string } | undefined,
+): HttpHeader[] | undefined {
+  const out = headers.filter((header) => header.name.toLowerCase() !== 'proxy-authorization');
+  const credential =
+    proxy?.type === 'http' || proxy?.type === 'https'
+      ? credentials(proxy.host.toLowerCase(), proxy.port)
+      : undefined;
+  if (credential) {
+    const value = basicAuthorization(credential.username, credential.password);
+    out.push({ name: 'Proxy-Authorization', value });
   }
-  return [...found.values()];
+  return credential || out.length < headers.length ? out : undefined;
 }
 
 /** Extract the host for the routing runtime and strip IPv6 brackets. */

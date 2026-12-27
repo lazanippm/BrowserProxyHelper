@@ -3,12 +3,13 @@
  * Save the route in use at request time, even if the node changes later. Add hints to failures (diagnose.ts).
  * Observe requests passively. The in-memory log clears when the service worker restarts.
  */
-import { explainUrl, hostOf } from '@proxyhelper/core';
-import type { FailureHint, LogEntryView } from '../messaging/contract.ts';
+import { hostOf, registrableDomain } from '@proxyhelper/core';
+import type { FailureHint, LogEntryView, SiteProblem, SiteView } from '../messaging/contract.ts';
 import type { PlatformPorts, RequestEvent } from '../platform/ports.ts';
-import { diagnoseFailure } from './diagnose.ts';
+import { diagnoseFailure, firstProxy, proxyKey } from './diagnose.ts';
 import type { Engine, EngineState } from './engine.ts';
 import type { ProxyAuthTracker } from './proxy-auth.ts';
+import { routeView } from './views.ts';
 
 /** Ignore cancellations, blocks by other extensions and similar errors. */
 const BENIGN_ERRORS = new Set([
@@ -17,17 +18,55 @@ const BENIGN_ERRORS = new Set([
   'NS_BINDING_ABORTED',
 ]);
 
+/** The popup is no place for more. The log has them all. */
+const MAX_PROBLEMS = 30;
+
 type Route = LogEntryView['route'];
+type PageStats = Pick<SiteView, 'requests' | 'failures' | 'blocked' | 'lastFailure'> & {
+  problems: Array<Omit<SiteProblem, 'siteRule' | 'temporary'>>;
+  /** Exit of the page and the route it was expected on. */
+  page?: Pick<LogEntryView, 'otherExit' | 'route'>;
+};
 
 interface LoggedRequest extends RequestEvent {
   /** Save the route at request time. For events before engine startup, use current routing when reading the log. */
   route?: Route;
+  otherExit?: string;
   hint?: FailureHint;
 }
 
-function routeOf(state: EngineState, url: string): Route {
-  const e = explainUrl(state.compiled.table, state.compiled.meta, url);
-  return { kind: e.kind, rule: e.rule, target: e.target, via: e.via, pac: e.pac };
+function routeOf(state: EngineState, { url, incognito }: RequestEvent): Route {
+  if (!state.settings.enabled || state.applyError) {
+    return { kind: 'unrouted', rule: null, origin: null, target: null, via: [], pac: '' };
+  }
+  const e = routeView(state, url, incognito);
+  return {
+    kind: e.kind,
+    rule: e.rule,
+    origin: e.origin,
+    target: e.target,
+    via: e.via,
+    pac: e.pac,
+  };
+}
+
+/** Name the exit of a finished request if the browser did not use the first one of its route. */
+function otherExitOf(
+  { effective: { groups, proxies } }: EngineState,
+  { kind, via, pac }: Route,
+  { outcome, fromCache, proxy }: RequestEvent,
+): string | undefined {
+  if (kind === 'unrouted' || outcome === 'error' || fromCache || proxy === undefined) return;
+  const used = proxy && proxyKey(proxy.host, proxy.port);
+  if (used === (firstProxy(pac)?.key ?? null)) return;
+  if (!used) return 'DIRECT';
+  // Several proxies can share an address. The browser tries only members of the last group.
+  const members = groups.get(via.at(-2) ?? '')?.members ?? [];
+  const name = [...members, ...proxies.keys()].find((candidate) => {
+    const { usable, proxy: config } = proxies.get(candidate) ?? {};
+    return usable && config && proxyKey(String(config.server), Number(config.port)) === used;
+  });
+  return name ?? used;
 }
 
 export class RequestLog {
@@ -62,7 +101,9 @@ export class RequestLog {
     const entry: LoggedRequest = { ...event };
     const state = this.state;
     if (state) {
-      entry.route = routeOf(state, event.url);
+      entry.route = routeOf(state, event);
+      const otherExit = otherExitOf(state, entry.route, event);
+      if (otherExit) entry.otherExit = otherExit;
       if (this.isFailure(event)) {
         const hint = diagnoseFailure({
           error: event.error ?? '',
@@ -83,33 +124,51 @@ export class RequestLog {
     }, 1000);
   }
 
-  /** Request count, failure count and latest failure since the tab last navigated. */
-  stats(tabId: number): {
-    requests: number;
-    failures: number;
-    lastFailure?: { url: string; error: string; hint?: FailureHint };
-  } {
+  /** Requests and what went wrong with them since the tab last navigated. */
+  async stats(tabId: number): Promise<PageStats> {
+    const state = await this.engine.state();
     const since = this.navigationStart.get(tabId) ?? 0;
-    let requests = 0;
-    let failures = 0;
+    const result: PageStats = { requests: 0, failures: 0, blocked: 0, problems: [] };
+    const problems = new Map<string, PageStats['problems'][number]>();
     let last: LoggedRequest | undefined;
     for (const entry of this.entries) {
       if (entry.tabId !== tabId || entry.time < since) continue;
-      requests++;
-      if (this.isFailure(entry)) {
-        failures++;
-        // Prefer failures with a diagnostic hint.
-        if (!last || entry.hint || !last.hint) last = entry;
+      result.requests++;
+      if (entry.type === 'main_frame' && entry.route) {
+        const { route, otherExit } = entry;
+        result.page = { route, otherExit };
       }
+      if (!this.isFailure(entry)) continue;
+      const blocked = entry.hint?.key === 'blocked';
+      const kind = blocked ? 'blocked' : 'failures';
+      result[kind]++;
+      // Prefer failures with a diagnostic hint. A blocked request matters only if it is the page.
+      const page = entry.type === 'main_frame';
+      if ((!blocked || page) && (!last || entry.hint || !last.hint)) last = entry;
+      const domain = registrableDomain(hostOf(entry.url));
+      const known = problems.get(domain) ?? { domain, failures: 0, blocked: 0 };
+      // Move the domain to the end, so the order follows the latest request.
+      problems.delete(domain);
+      problems.set(domain, {
+        ...known,
+        [kind]: known[kind] + 1,
+        error: entry.error ?? '',
+        route: entry.route ?? routeOf(state, entry),
+      });
     }
-    const result: ReturnType<RequestLog['stats']> = { requests, failures };
+    result.problems = [...problems.values()]
+      .reverse()
+      .sort((a, b) => b.failures - a.failures)
+      .slice(0, MAX_PROBLEMS);
     if (last) {
-      result.lastFailure = { url: last.url, error: last.error ?? '' };
+      const page = last.type === 'main_frame';
+      result.lastFailure = { url: last.url, error: last.error ?? '', page };
       if (last.hint) result.lastFailure.hint = last.hint;
     }
     return result;
   }
 
+  /** List requests, newest first. Those from private windows appear only when asked for their tab. */
   async list(filter: {
     tabId?: number;
     failuresOnly?: boolean;
@@ -121,17 +180,11 @@ export class RequestLog {
     const out: LogEntryView[] = [];
     for (let i = this.entries.length - 1; i >= 0 && out.length < (filter.limit ?? 300); i--) {
       const entry = this.entries[i]!;
-      if (filter.tabId !== undefined && entry.tabId !== filter.tabId) continue;
+      if (filter.tabId === undefined ? entry.incognito : entry.tabId !== filter.tabId) continue;
       if (filter.failuresOnly && !this.isFailure(entry)) continue;
       if (search && !entry.url.toLowerCase().includes(search)) continue;
-      const { route, hint, ...event } = entry;
-      const view: LogEntryView = {
-        ...event,
-        host: hostOf(entry.url),
-        route: route ?? routeOf(state, entry.url),
-      };
-      if (hint) view.hint = hint;
-      out.push(view);
+      const { route, ...rest } = entry;
+      out.push({ ...rest, host: hostOf(entry.url), route: route ?? routeOf(state, entry) });
     }
     return out;
   }

@@ -2,7 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import tseslint from 'typescript-eslint';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -98,6 +98,9 @@ const cases: Array<{ name: string; file: string; code: string; violates: boolean
 ];
 
 describe('Package boundaries (eslint.config.js)', () => {
+  // The first run loads every ESLint plugin, which can exceed the default timeout on a busy computer.
+  beforeAll(() => boundaryErrors('packages/core/src/x.ts', ''), 60_000);
+
   it.each(cases)('$name', async ({ file, code, violates }) => {
     const errors = await boundaryErrors(file, code);
     if (violates) expect(errors.length).toBeGreaterThan(0);

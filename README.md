@@ -79,10 +79,10 @@ pnpm build:firefox  # Firefox
   </picture></a>
 </p>
 
-- **Manage servers.** Import Clash YAML, Base64 subscriptions or proxy share links. Manual entries and custom rules survive subscription updates.
+- **Manage servers.** Import Clash YAML, Base64 subscriptions, proxy share links or a SwitchyOmega backup. Manual entries and custom rules survive subscription updates.
 - **Choose how traffic flows.** Match domains, IP ranges, ports, rule sets or logical expressions. Groups support latency tests, ordered failover and load balancing. Inspect failed requests in the local request log.
 - **Match the exit.** In **Identity & privacy**, choose **Follow the exit node** to adjust the time zone, language and `Accept-Language` header websites see. WebRTC controls are independent. The extension interface defaults to English. Choose Simplified Chinese or follow your browser under **Preferences → Language**.
-- **Export with care.** Mihomo YAML exports can include passwords and subscription URLs. Review the file before sharing it.
+- **Export with care.** Mihomo YAML exports can include passwords and subscription URLs. Review the file before sharing it. A separate backup file restores everything after a move or reset.
 
 ProxyHelper uses the browser's proxy APIs. It preserves unsupported nodes such as Shadowsocks, VMess, VLESS and Trojan for export. To use them, connect to an HTTP or SOCKS listener provided by a separate client. See the [compatibility matrix](docs/COMPAT.md) for browser-specific limits.
 
@@ -95,12 +95,13 @@ ProxyHelper uses the browser's proxy APIs. It preserves unsupported nodes such a
 | `pnpm test` | Run Vitest |
 | `pnpm e2e:install` and `pnpm e2e` | Install the Playwright Chromium browser and run end-to-end tests |
 | `pnpm e2e:edge` | Run end-to-end tests using the installed Edge browser |
+| `pnpm build:firefox` and `pnpm e2e:firefox` | Run the smoke tests using the installed Firefox browser (`FIREFOX_BIN` sets another location) |
 | `pnpm compat` | Update the compatibility tables from the capability registry |
 | `pnpm icons` | Render the extension icons from the SVG source |
 | `pnpm spike` | Reproduce the [browser experiments](docs/SPIKES.md) |
 | `pnpm zip` | Build Chrome, Edge and Firefox ZIPs and the local Firefox review archive |
 
-The [architecture](docs/ARCHITECTURE.md) describes the routing engine, browser adapters and injected scripts. The [decision records](docs/DECISIONS.md), [research notes](docs/RESEARCH.md) and [roadmap](docs/PLAN.md) cover design trade-offs and remaining work, including Firefox end-to-end testing.
+The [architecture](docs/ARCHITECTURE.md) describes the routing engine, browser adapters and injected scripts. The [decision records](docs/DECISIONS.md), [research notes](docs/RESEARCH.md) and [roadmap](docs/PLAN.md) cover design trade-offs and remaining work.
 
 ## Release automation
 

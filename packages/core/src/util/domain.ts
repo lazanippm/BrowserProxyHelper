@@ -37,26 +37,22 @@ export function parseDomainPattern(raw: string): DomainPattern | null {
   if (!text || /\s/.test(text)) return null;
   if (text === '*') return { kind: 'plain-host' };
   if (text.startsWith('+.'))
-    return valid(text.slice(2)) ? { kind: 'suffix', value: text.slice(2) } : null;
+    return isHostname(text.slice(2)) ? { kind: 'suffix', value: text.slice(2) } : null;
   if (text.startsWith('*.') && !text.slice(2).includes('*')) {
-    return valid(text.slice(2)) ? { kind: 'one-level', value: text.slice(2) } : null;
+    return isHostname(text.slice(2)) ? { kind: 'one-level', value: text.slice(2) } : null;
   }
   if (text.startsWith('.') && !text.includes('*')) {
-    return valid(text.slice(1)) ? { kind: 'subdomain', value: text.slice(1) } : null;
+    return isHostname(text.slice(1)) ? { kind: 'subdomain', value: text.slice(1) } : null;
   }
   if (text.includes('*')) {
     // Each Clash wildcard matches one label.
     const source = globToRegexSource(text).replace(/\.\*/g, '[^.]+');
     return { kind: 'regex', source };
   }
-  return valid(text) ? { kind: 'exact', value: text } : null;
+  return isHostname(text) ? { kind: 'exact', value: text } : null;
 }
 
-function valid(domain: string): boolean {
-  return /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(domain);
-}
-
-/** Check for ASCII-only hosts. Internationalized names must use Punycode. */
-export function isAsciiDomain(domain: string): boolean {
-  return /^[\x21-\x7e]+$/.test(domain);
+/** Check for a lowercase host name or IPv4 address. Internationalized names must use Punycode. */
+export function isHostname(host: string): boolean {
+  return /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host);
 }

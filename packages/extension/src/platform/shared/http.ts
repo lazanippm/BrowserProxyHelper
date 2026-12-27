@@ -1,4 +1,4 @@
-import type { FetchTextResult, HttpPort } from '../ports.ts';
+import type { FetchOptions, HttpPort } from '../ports.ts';
 import { msg } from '../../i18n/messages.ts';
 
 /**
@@ -19,27 +19,37 @@ export type UserAgentStrategy = <T>(
  * causing requests through authenticated proxies to fail (M3 end-to-end tests).
  */
 export function createHttp(withUserAgent: UserAgentStrategy): HttpPort {
+  const request = <T extends { length: number }>(
+    url: string,
+    options: FetchOptions,
+    read: (response: Response) => Promise<T>,
+  ) =>
+    withUserAgent(url, options.userAgent, options.headers ?? {}, async (headers) => {
+      const response = await fetch(url, {
+        cache: 'no-store',
+        headers,
+        signal: AbortSignal.timeout(options.timeoutMs),
+      });
+      const content = await read(response);
+      if (options.maxSize && content.length > options.maxSize) {
+        throw new Error(msg('http.tooLarge', { size: content.length, max: options.maxSize }));
+      }
+      return { response, content };
+    });
   return {
-    fetchText(url, options) {
-      return withUserAgent(
+    async fetchText(url, options) {
+      const { response, content } = await request(url, options, (r) => r.text());
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value, key) => (headers[key] = value));
+      return { status: response.status, text: content, headers };
+    },
+    async fetchBytes(url, options) {
+      const { response, content } = await request(
         url,
-        options.userAgent,
-        options.headers ?? {},
-        async (headers): Promise<FetchTextResult> => {
-          const response = await fetch(url, {
-            cache: 'no-store',
-            headers,
-            signal: AbortSignal.timeout(options.timeoutMs),
-          });
-          const text = await response.text();
-          if (options.maxChars && text.length > options.maxChars) {
-            throw new Error(msg('http.tooLarge', { size: text.length, max: options.maxChars }));
-          }
-          const responseHeaders: Record<string, string> = {};
-          response.headers.forEach((value, key) => (responseHeaders[key] = value));
-          return { status: response.status, text, headers: responseHeaders };
-        },
+        options,
+        async (r) => new Uint8Array(await r.arrayBuffer()),
       );
+      return { status: response.status, bytes: content };
     },
     async probe(url, timeoutMs) {
       const started = performance.now();
@@ -51,12 +61,14 @@ export function createHttp(withUserAgent: UserAgentStrategy): HttpPort {
         });
         const ms = performance.now() - started;
         await response.body?.cancel().catch(() => undefined);
-        return { ok: true, status: response.status, ms };
+        // Browsers hide the status of redirects they do not follow.
+        const status = response.type === 'opaqueredirect' ? 302 : response.status;
+        return { ok: true, status, ms };
       } catch (error) {
         return {
           ok: false,
           ms: performance.now() - started,
-          error: error instanceof Error ? error.message : String(error),
+          timedOut: error instanceof DOMException && error.name === 'TimeoutError',
         };
       }
     },

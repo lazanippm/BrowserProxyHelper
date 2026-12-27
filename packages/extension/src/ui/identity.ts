@@ -26,6 +26,7 @@ export function identitySummary(view: IdentityView): string {
 /** Identity source or reason spoofing is inactive. */
 export function identitySource(view: IdentityView): string {
   const identity = view.identity;
+  if (view.siteAccess !== 'all' && identity.source !== 'none') return t('identity.reason.access');
   if (identity.source === 'none') {
     return identity.reason
       ? t(`identity.reason.${identity.reason}` as MessageKey)

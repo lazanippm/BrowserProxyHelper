@@ -29,6 +29,12 @@ See the [architecture](ARCHITECTURE.md), [compatibility matrix](COMPAT.md) and [
 | [ADR-021](#adr-021) | Approximate V8 time zone display names in Date strings | 2026-11-24 |
 | [ADR-022](#adr-022) | Validate with handwritten type guards | 2026-11-24 |
 | [ADR-023](#adr-023) | Send proxy credentials on initial Firefox connections | 2026-11-25 |
+| [ADR-024](#adr-024) | Back up and restore all user data as one unit | 2026-12-26 |
+| [ADR-025](#adr-025) | Convert SwitchyOmega backups to Clash profiles on import | 2026-12-26 |
+| [ADR-026](#adr-026) | Use one login per proxy address, chosen by the proxies in use | 2026-12-26 |
+| [ADR-027](#adr-027) | Fetch rule sets through the proxy after a failed download | 2026-12-26 |
+| [ADR-028](#adr-028) | Read mrs rule sets with a decoder in the core | 2026-12-26 |
+| [ADR-029](#adr-029) | Prepare the windows of frames and popups from the page that opens them | 2026-12-26 |
 
 ---
 
@@ -128,7 +134,7 @@ With the default setting, `GEOIP,CN,DIRECT` only matches literal IP addresses. A
 
 The page must see the selected time zone and language from its first script. Asynchronous delivery can expose inconsistent values during startup. See [Design research](RESEARCH.md).
 
-Generate small scripts for individual zone and language values at build time. When identity changes, register the ordered files `boot.js`, selected value files and `apply.js` in one MAIN-world registration. Use `document_start`, `allFrames` and `matchOriginAsFallback` where supported. The final script consumes and removes the temporary config.
+Generate small scripts for individual zone and language values at build time. When identity changes, register the ordered files `boot.js`, selected value files and `apply.js` in one MAIN-world registration. Use `document_start`, `allFrames` and `matchOriginAsFallback`. The final script consumes and removes the temporary config.
 
 This requires no DOM handoff, web-accessible resources or additional user switches. It adds several hundred small files to the package. Existing pages need to reload. In [S3](SPIKES.md), the first inline script, tested iframe variants and pages with content security policies all saw the selected values. Workers remained outside the injection scope.
 
@@ -151,6 +157,8 @@ Patch prototypes and preserve native descriptors and function signatures. Cache 
 **Accepted 2026-11-23**
 
 A global identity follows the exit selected by the primary group. Users can exclude sites. In rule mode, a site routed directly can still see the selected time zone and language unless it is excluded.
+
+Domains named in rules or the bypass list are excluded while the router sends them directly. If a choice between the two values is unclear, use the exit identity. A direct site that sees it already knows the real address, while a proxied site that sees the real values learns something new.
 
 Per-site identity would require a synchronous route decision before page scripts run. Copying roughly 110,000 `geosite:cn` entries into every page is impractical, and a reliable per-page handoff remains an open issue. Track this as research item R1.
 
@@ -291,10 +299,113 @@ Use type guards in core parsers and return `{ value, diagnostics }`. Keep each d
 
 Some proxies return 403, close the connection or mimic an ordinary website when credentials are missing. Chromium waits for a 407 challenge and gives extensions no way to preempt it. A client that supplies credentials on the first request can still succeed. See [Compatibility §7](COMPAT.md#7-proxy-errors-and-hints).
 
-Firefox’s `proxy.onRequest` supports `proxyAuthorizationHeader` in `ProxyInfo` for CONNECT to HTTP and HTTPS proxies. The adapter preloads credentials for proxy endpoints when it applies a routing table. It sets the Basic header with UTF-8 credentials for HTTP and HTTPS proxies and keeps the username and password fields for SOCKS5.
+Firefox’s `proxy.onRequest` supports `proxyAuthorizationHeader` in `ProxyInfo` for CONNECT to HTTP and HTTPS proxies. The engine hands the credentials for all endpoints to the adapter on every build, before it applies the routing table. The adapter must not ask for them during the update, because the engine answers only after the update finishes. It sets the Basic header with UTF-8 credentials for HTTP and HTTPS proxies and keeps the username and password fields for SOCKS5.
 
-Keep `onAuthRequired` for subsequent 407 challenges and guard against repeated attempts. Preloading credentials does not count as a challenge. The authentication port’s `preemptive` flag lets diagnostics distinguish a missing challenge from rejection of credentials already supplied. A 403 in the latter case can indicate a bad password or a source IP restriction.
+Tests on 2026-12-25 showed that Firefox 162 uses `proxyAuthorizationHeader` only for proxies with TLS. For HTTP and HTTPS proxies, the driver records the eligible endpoints for each request ID when `proxy.onRequest` selects a route. A blocking `onBeforeSendHeaders` listener adds `Proxy-Authorization` only when the current endpoint belongs to that request. Firefox moves the header to the CONNECT request when it opens a tunnel. On failover the listener replaces or removes the header. A recording origin never received the header over HTTP/1.1, HTTP/2 or after a failover.
+
+Apply the same ownership check to 407 challenges. Clear request state on completion or error and clear all pending authorizations and saved credentials in the driver on release. A proxy configured directly in Firefox can share a host and port with a saved entry. While ProxyHelper is off, the browser controls its own login even across a background restart.
+
+Keep `onAuthRequired` for subsequent 407 challenges and guard against repeated attempts. The authentication port’s `preemptive` flag lets diagnostics distinguish a missing challenge from rejection of credentials already supplied. A 403 in the latter case can indicate a bad password or a source IP restriction.
 
 Each connection to a configured proxy may carry credentials. Plain HTTP proxy connections leave them exposed in transit. On Chromium, alternatives include a provider-side IP allowlist, a provider-supported challenge endpoint or a local relay.
 
-**Verification limit.** Unit tests cover `ProxyInfo` generation and failure diagnostics. A real Firefox end-to-end test is still needed, especially for ordinary HTTP destinations where CONNECT is absent.
+**Verified 2026-12-25** with Firefox 162.0.2 (`pnpm e2e:firefox`) for HTTP and tunneled destinations through HTTP and HTTPS proxies, proxies that answer missing credentials with 403, SOCKS5 with a password, changed passwords and failover.
+
+<a id="adr-024"></a>
+
+### ADR-024 Back up and restore all user data as one unit
+
+**Accepted 2026-12-26**
+
+Browsers tie extension storage to the extension ID. An unpacked copy gets a new ID when its folder moves, and a temporary Firefox add-on loses its data with the browser session. A Clash export covers one profile and leaves out settings, subscriptions and selections.
+
+A backup is one JSON file with settings, profiles and their source text, the overlay and selections. It leaves out what the extension can fetch or measure again, such as rule sets, provider nodes, latency and identity lookups. Credentials stay readable, because a backup without them cannot restore a connection. The page says so next to the button. Encryption would need a password that users can lose together with their data.
+
+A restore replaces everything. Merging two sets of profiles, rules and selections would need decisions that nobody can check before the traffic follows them. The options page shows what the file contains and asks first.
+
+- Check the whole file before writing. One invalid value refuses the file and names its location, since a partial restore could route sites differently without a word.
+- Refuse files from a newer `BACKUP_VERSION`.
+- Give restored profiles new IDs, so cached data of the replaced profiles cannot leak into them.
+- Write all keys in one `storage.local.set` while holding the locks of settings, profiles and overlay.
+- Keep the replaced data under `replaced` for 24 hours so the user can undo. Delete it afterwards, because it holds credentials that the user meant to replace.
+
+<a id="adr-025"></a>
+
+### ADR-025 Convert SwitchyOmega backups to Clash profiles on import
+
+**Accepted 2026-12-26**
+
+People who change from SwitchyOmega or ZeroOmega bring rules that took years to collect. Their switch profiles choose an outbound per host with the first match winning, as mihomo rules do. A second rule engine for the original format would double the routing code and could not be exported to mihomo.
+
+`parseSwitchyBackup` converts the file once and saves ordinary Clash YAML, which users can edit and export. Each switch or rule list profile that no other one uses becomes a profile. Nested ones are expanded in place with `AND`. The [compatibility notes](COMPAT.md#21-switchyomega-and-zeroomega-backups) list the mapping.
+
+- Conditions on the path, the time or the weekday have no counterpart. List them in the interface and keep them as comments where they stood, because the position decides what they meant.
+- A PAC script, a SOCKS4 proxy or a missing profile becomes a group that starts with `REJECT`. Sending its sites to the next rule could connect them directly.
+- One bypass list applies to a whole profile here. Use only entries that all proxies in use share, and report the others.
+- The proxy that most rules use becomes a `PROXY` group, so that the popup can switch it.
+
+The conversion follows the documented behavior of the originals and their backup files. It contains none of their code.
+
+<a id="adr-026"></a>
+
+### ADR-026 Use one login per proxy address, chosen by the proxies in use
+
+**Accepted 2026-12-26**
+
+Some providers sell one gateway address where the user name selects the exit. Browsers ask for credentials by host and port, so proxies with one address compete for a single login. Taking any of them sends traffic through another account or country without an error.
+
+`chooseLogins` gives each address the login of the first proxy in use, starting with the main exit. If another proxy in use has the same address and a different login, a diagnostic names both, because only one of them can work.
+
+**Revised 2026-12-27.** An active anonymous exit reserves its address. The extension withholds credentials when active routes at one address mix incompatible protocols or include an anonymous route. Fallback and nested load-balancing members count as active exits. A probe that cannot use its own account is skipped during group tests and explains the conflict when requested individually.
+
+**Chromium** keeps an accepted login by host and port until the proxy rejects it or the browser closes. Extensions can neither replace nor clear it. The extension remembers a fingerprint of the login that the browser received. If the selected proxy needs another one, the popup says that this must wait for a browser restart. A trailing dot in the host name creates a separate entry in that cache, but not every resolver, certificate or IP address allows one.
+
+**Firefox** takes the login with each request, so a switch works at once. Tunnels stay open for later requests to the same site, though, and would keep the previous login. `connectionIsolationKey` in `ProxyInfo` separates connections by login. The key is a hash, since the browser may write it to its logs.
+
+**Verified 2026-12-26** in Edge 158 and Firefox 162.0.2 with a proxy that accepts two logins. Without the isolation key, Firefox opened the second page of a site through the tunnel of the first login.
+
+<a id="adr-027"></a>
+
+### ADR-027 Fetch rule sets through the proxy after a failed download
+
+**Accepted 2026-12-26**
+
+Extension requests follow the active routing. The default preset proxies only what the GFW list names, so until that list is there, everything connects directly, including its download. On a network that blocks the download server, Smart mode stayed direct forever.
+
+**Revised 2026-12-27.** A temporary domain rule could override an unrelated site's block or direct route. Retries now apply to a single HTTP download using the selected node's probe token. The routing table stays unchanged.
+
+- Retry once on a connection error or timeout in Smart mode, only for an unmatched URL or the profile's catch-all direct rule.
+- Preserve site overrides, custom rules, specific routing decisions and bypasses. URLs with credentials, queries, fragments or custom headers keep their original route. HTTPS also keeps its original route because the PAC script cannot see the full URL.
+- An HTTP error or an unusable response leaves the previous valid data for the same source intact. A different profile, URL, rule format or behavior needs its own matching download. Ignore superseded responses.
+
+While a rule set is missing, the popup names it, gives the reason and offers another attempt, because its sites may connect directly.
+
+<a id="adr-028"></a>
+
+### ADR-028 Read mrs rule sets with a decoder in the core
+
+**Accepted 2026-12-26**
+
+Many current mihomo profiles use `format: mrs`. Their rules did nothing here, so sites that belonged to the proxy could connect directly. The format is a trie of domains or a list of address ranges inside Zstandard. `DecompressionStream` accepts no Zstandard in Edge 158 or Firefox 162.
+
+`util/zstd.ts` decodes RFC 8878 without dictionaries, and `parse/mrs.ts` turns the content into the same entries that text lists have. A package would save this code but add a dependency to a build with only two. The format is frozen, so the decoder needs little upkeep.
+
+- The content is limited to 64 MB, and damaged input ends with an error. Checksums are not compared, since downloads use HTTPS.
+- Mihomo writes `+` in the trie for subdomains only. A domain that also occurs by itself becomes `+.domain` again.
+
+**Verified 2026-12-26** with mihomo 1.19.36. Five published lists with up to 108,628 entries and two synthetic ones gave the same entries as `mihomo convert-ruleset`. About 16,000 random inputs compressed by Node at levels -5 to 22 were restored without a difference.
+
+<a id="adr-029"></a>
+
+### ADR-029 Prepare the windows of frames and popups from the page that opens them
+
+**Accepted 2026-12-26** · Extends [ADR-009](#adr-009) and [ADR-020](#adr-020)
+
+A frame or popup starts with an empty window. If a page is to load in it, browsers run no content script in that first window, but the page that opened it can use it at once. One line of code read the actual time zone and language this way in Edge 158, Firefox 153 and Firefox 162. Firefox 128 showed them even in frames that stay empty.
+
+The page now installs the same patches in such a window when it first receives it from `contentWindow`, `contentDocument` or `window.open`. `build.ts` therefore wraps the bundle in a function of the realm to patch, and that function takes every built-in from this realm. The patched functions also get its `Function.prototype`, so nothing in the window comes from another realm.
+
+- Only same-origin windows whose address still begins with `about:` are prepared. Loaded pages belong to the content scripts, since excluded sites must keep their actual values.
+- A window can stay when its page loads. The content scripts then patch it a second time, which has no visible effect.
+- Skipping the second time would need a mark that pages can find. Comparing the values does not work, because the system time zone can equal the selected one now and change later.
+- `window[0]` and named access such as `frames.name` cannot be intercepted. A page that reads a new frame only this way still sees the actual values until the frame has loaded.

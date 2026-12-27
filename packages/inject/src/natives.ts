@@ -17,7 +17,9 @@ export const getOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 export const getPrototypeOf = Reflect.getPrototypeOf;
 export const ownKeys = Reflect.ownKeys;
 export const objectCreate = Object.create;
+export const setPrototypeOf = Reflect.setPrototypeOf;
 export const freeze = Object.freeze;
+export const functionPrototype = Function.prototype;
 export const NativeProxy = Proxy;
 export const NativeTypeError = TypeError;
 export const NativeWeakMap = WeakMap;
@@ -51,6 +53,8 @@ export const getCanonicalLocales = Intl.getCanonicalLocales;
 export const supportedValuesOf = (Intl as { supportedValuesOf?: (key: 'timeZone') => string[] })
   .supportedValuesOf;
 
+const NativeArray = Array;
+const arrayFrom = Array.from;
 export const regexpExec = RegExp.prototype.exec;
 export const stringSlice = String.prototype.slice;
 export const weakMapGet = WeakMap.prototype.get;
@@ -65,6 +69,11 @@ export function bare<T extends object>(props: T): T {
     out[key] = (props as Record<PropertyKey, unknown>)[key];
   }
   return out as T;
+}
+
+/** Copy a list to an array of this realm, for lists that pages receive. */
+export function toArray<T>(items: readonly T[]): T[] {
+  return apply(arrayFrom, NativeArray, [items]) as T[];
 }
 
 /** Run a regular expression using the saved exec without looking up `RegExp.prototype.exec` on the page. */

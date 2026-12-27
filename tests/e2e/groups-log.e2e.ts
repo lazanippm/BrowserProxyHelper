@@ -41,6 +41,36 @@ test('The browser falls back to the next proxy and health checks prioritize reac
   await page.close();
 });
 
+test('A site rule added from the request log says what changed and can be undone', async ({
+  context,
+  extensionId,
+  rpc,
+}) => {
+  await rpc('addLocalProfile', { name: 'log-rule', text: PROFILE });
+  await rpc('setSiteRule', { domain: 'example.test', action: 'reject' });
+  await rpc('setSiteRule', { domain: 'example.test', action: 'direct' });
+  const page = await context.newPage();
+  await page.goto(`http://www.example.test:${PORTS.origin}/echo`);
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${extensionId}/options.html#log`);
+  const row = options
+    .getByRole('row')
+    .filter({ hasText: 'www.example.test' })
+    .filter({ hasText: '/echo' });
+  await expect(row).toContainText('Page');
+  await row.hover();
+  await row.getByRole('button', { name: 'Always proxy' }).click();
+  const notice = options.getByTestId('log-notice');
+  await expect(notice).toContainText('example.test and its subdomains always use the proxy');
+  const rules = async () => (await rpc<{ siteRules: unknown[] }>('getOverlay')).siteRules;
+  expect(await rules()).toEqual([{ domain: 'example.test', action: 'proxy' }]);
+  await notice.getByRole('button', { name: 'Undo' }).click();
+  await expect(notice).toBeEmpty();
+  expect(await rules()).toEqual([{ domain: 'example.test', action: 'direct' }]);
+  await options.close();
+  await page.close();
+});
+
 test('The request log records requests, explains matching rules and counts failures', async ({
   context,
   rpc,

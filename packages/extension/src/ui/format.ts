@@ -1,4 +1,13 @@
-import { currentLanguage } from './i18n.ts';
+import type { MemberView } from '../messaging/contract.ts';
+import { currentLanguage, t } from './i18n.ts';
+
+/** Number the lines that a check rejects. The check returns a reason, or null for a usable line. */
+export function lineProblems(text: string, check: (line: string) => string | null): string[] {
+  return text.split('\n').flatMap((line, index) => {
+    const reason = line.trim() ? check(line) : null;
+    return reason === null ? [] : [t('common.lineProblem', { line: index + 1, message: reason })];
+  });
+}
 
 /** Format bytes in human-readable units using powers of 1024. */
 export function formatBytes(bytes: number | undefined): string {
@@ -26,6 +35,14 @@ export function formatTime(epochMs: number | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+/** Show the latency, or briefly why the last test failed. */
+export function delayText({ delay, failure }: Pick<MemberView, 'delay' | 'failure'>): string {
+  if (delay === undefined) return t('member.untested');
+  if (delay !== null) return `${delay} ms`;
+  if (failure === undefined) return t('member.failed');
+  return failure === 'timeout' ? t('member.timeout') : `HTTP ${failure}`;
 }
 
 export type DelayLevel = 'good' | 'fair' | 'bad' | 'none';

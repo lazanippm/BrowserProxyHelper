@@ -1,92 +1,184 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+} from 'vue';
 import {
   onBackgroundEvent,
   rpc,
+  type ImportedProfile,
   type ProfileDetail,
   type ProfileSummary,
 } from '../../messaging/index.ts';
+import { useUnsaved } from '../composables/useUnsaved.ts';
 import { errorMessage, formatBytes, formatDate, formatTime } from '../format.ts';
 import { t } from '../i18n.ts';
 
+/** Show each problem in the card where the user can act on it. */
+type Place = 'list' | 'remote' | 'local' | 'detail';
+
 const profiles = shallowRef<ProfileSummary[]>([]);
 const defaultActive = ref(false);
-const error = ref<string | null>(null);
+const error = ref<{ place: Place; text: string } | null>(null);
+interface Notice {
+  text: string;
+  warn: boolean;
+  useId?: string;
+  /** What an imported backup of another extension could not carry over. */
+  details?: string[];
+}
+const notice = ref<Notice | null>(null);
 const busy = ref<string | null>(null);
 const remote = ref({ url: '', name: '', userAgent: '' });
 const local = ref({ name: '', text: '' });
 const detail = shallowRef<ProfileDetail | null>(null);
 const editText = ref('');
+const dirty = computed(() => !!detail.value?.editable && editText.value !== detail.value.text);
+useUnsaved(
+  'profiles',
+  () =>
+    dirty.value ||
+    [...Object.values(remote.value), ...Object.values(local.value)].some((text) => text.trim()),
+);
+const fileInput = useTemplateRef<HTMLInputElement>('fileInput');
+const detailTitle = useTemplateRef<HTMLHeadingElement>('detailTitle');
+
+const fail = (place: Place, e: unknown) => {
+  error.value = { place, text: errorMessage(e) };
+};
+const problem = (place: Place) => (error.value?.place === place ? error.value.text : null);
 
 const load = async () => {
   try {
     profiles.value = await rpc('listProfiles');
     defaultActive.value = !profiles.value.some((p) => p.active);
   } catch (e) {
-    error.value = errorMessage(e);
+    fail('list', e);
   }
 };
 
-const run = async (label: string, task: () => Promise<unknown>) => {
+const run = async (place: Place, label: string, task: () => Promise<unknown>) => {
   busy.value = label;
   error.value = null;
+  notice.value = null;
   try {
     await task();
     await load();
   } catch (e) {
-    error.value = errorMessage(e);
+    fail(place, e);
   } finally {
     busy.value = null;
   }
 };
 
+/** Report how much of a new or updated profile works in this browser, and what to do about the rest. */
+const report = async (profile: ProfileSummary & Partial<ImportedProfile>, updated: boolean) => {
+  const { stats } = await rpc('getProfile', { id: profile.id });
+  const name = profile.name;
+  const parts = [t(updated ? 'profiles.updated' : 'profiles.added', { name })];
+  if (!updated) parts.push(t(profile.active ? 'profiles.nowInUse' : 'proxies.notInUse'));
+  if (profile.others?.length)
+    parts.push(t('profiles.alsoAdded', { names: profile.others.join(t('common.listSeparator')) }));
+  if (stats.proxies) {
+    parts.push(t('profiles.usable', { usable: stats.usable, proxies: stats.proxies }));
+    const types = Object.keys(stats.byType).filter(
+      (type) => !['http', 'socks5', 'direct'].includes(type),
+    );
+    if (!stats.usable) parts.push(t('profiles.noneUsable'));
+    else if (types.length)
+      parts.push(t('profiles.needClient', { types: types.join(t('common.listSeparator')) }));
+  }
+  notice.value = {
+    text: parts.join(' '),
+    warn: stats.proxies > 0 && !stats.usable,
+    ...(profile.active ? {} : { useId: profile.id }),
+    ...(profile.notConverted?.length ? { details: profile.notConverted } : {}),
+  };
+};
+
 const addRemote = () =>
-  run('add-remote', async () => {
-    await rpc('addRemoteProfile', {
+  run('remote', 'add-remote', async () => {
+    const added = await rpc('addRemoteProfile', {
       url: remote.value.url,
       ...(remote.value.name ? { name: remote.value.name } : {}),
       ...(remote.value.userAgent ? { userAgent: remote.value.userAgent } : {}),
     });
     remote.value = { url: '', name: '', userAgent: '' };
+    await report(added, false);
   });
 
 const addLocal = () =>
-  run('add-local', async () => {
-    await rpc('addLocalProfile', { name: local.value.name, text: local.value.text });
+  run('local', 'add-local', async () => {
+    const added = await rpc('addLocalProfile', { name: local.value.name, text: local.value.text });
     local.value = { name: '', text: '' };
+    await report(added, false);
   });
 
+const refresh = (profile: ProfileSummary) =>
+  run('list', `refresh:${profile.id}`, async () => {
+    try {
+      await report(await rpc('refreshProfile', { id: profile.id }), true);
+    } catch (e) {
+      const reason = errorMessage(e);
+      throw new Error(t('profiles.refreshFailed', { name: profile.name, error: reason }), {
+        cause: e,
+      });
+    }
+  });
+
+const use = (id: string | null) => run('list', 'use', () => rpc('setActiveProfile', { id }));
+
 const readFile = async (event: Event) => {
-  const file = (event.target as HTMLInputElement).files?.[0];
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
   if (!file) return;
   local.value.text = await file.text();
-  if (!local.value.name) local.value.name = file.name.replace(/\.(ya?ml|txt|conf)$/i, '');
+  // Backups of other extensions name their profiles.
+  if (!local.value.name && !/\.(bak|json)$/i.test(file.name))
+    local.value.name = file.name.replace(/\.(ya?ml|txt|conf)$/i, '');
+  // Allow choosing the same file again after editing it.
+  input.value = '';
 };
 
+const mayDiscard = () =>
+  !dirty.value || confirm(t('profiles.discard', { name: detail.value?.name ?? '' }));
+
 const show = async (id: string | null) => {
+  if (!mayDiscard()) return;
   try {
     detail.value = await rpc('getProfile', { id });
     editText.value = detail.value.text;
+    if (error.value?.place === 'detail') error.value = null;
+    await nextTick();
+    detailTitle.value?.focus();
   } catch (e) {
-    error.value = errorMessage(e);
+    fail('list', e);
   }
+};
+const close = () => {
+  if (mayDiscard()) detail.value = null;
 };
 
 const saveText = () =>
-  run('save-text', async () => {
+  run('detail', 'save-text', async () => {
     if (!detail.value?.id) return;
     detail.value = await rpc('saveProfileText', { id: detail.value.id, text: editText.value });
   });
 
 const rename = (profile: ProfileSummary) => {
   const name = prompt(t('common.rename'), profile.name);
-  if (name) void run('rename', () => rpc('renameProfile', { id: profile.id, name }));
+  if (name) void run('list', 'rename', () => rpc('renameProfile', { id: profile.id, name }));
 };
 
 const remove = (profile: ProfileSummary) => {
-  if (confirm(t('common.confirmDelete', { name: profile.name }))) {
-    void run('delete', () => rpc('deleteProfile', { id: profile.id }));
-  }
+  if (!confirm(t('common.confirmDelete', { name: profile.name }))) return;
+  if (detail.value?.id === profile.id) detail.value = null;
+  void run('list', 'delete', () => rpc('deleteProfile', { id: profile.id }));
 };
 
 let off: (() => void) | undefined;
@@ -101,7 +193,40 @@ onBeforeUnmount(() => off?.());
 
 <template>
   <section>
-    <p v-if="error" class="ph-banner error" data-testid="profiles-error">{{ error }}</p>
+    <p v-if="problem('list')" class="ph-banner error" role="alert" data-testid="profiles-error">
+      {{ problem('list') }}
+    </p>
+    <div class="ph-live" role="status">
+      <p
+        v-if="notice"
+        class="ph-banner with-action"
+        :class="{ info: !notice.warn }"
+        data-testid="profiles-notice"
+      >
+        <span>{{ notice.text }}</span>
+        <button
+          v-if="notice.useId"
+          type="button"
+          class="ph-btn ph-small"
+          :disabled="!!busy"
+          @click="use(notice.useId)"
+        >
+          {{ t('proxies.useNow') }}
+        </button>
+      </p>
+      <details
+        v-if="notice?.details"
+        class="ph-banner"
+        :open="notice.details.length <= 5"
+        data-testid="profiles-not-converted"
+      >
+        <summary>{{ t('profiles.notConverted', { count: notice.details.length }) }}</summary>
+        <ul class="details">
+          <li v-for="text in notice.details" :key="text">{{ text }}</li>
+        </ul>
+        <p class="ph-small ph-muted">{{ t('profiles.notConvertedHint') }}</p>
+      </details>
+    </div>
 
     <div class="ph-card">
       <ul class="list" data-testid="profile-list">
@@ -117,7 +242,7 @@ onBeforeUnmount(() => off?.());
               type="button"
               class="ph-btn ph-small"
               :disabled="!!busy"
-              @click="run('use', () => rpc('setActiveProfile', { id: null }))"
+              @click="use(null)"
             >
               {{ t('common.use') }}
             </button>
@@ -163,7 +288,8 @@ onBeforeUnmount(() => off?.());
               type="button"
               class="ph-btn ph-small"
               :disabled="!!busy"
-              @click="run('use', () => rpc('setActiveProfile', { id: p.id }))"
+              :aria-label="`${t('common.use')} ${p.name}`"
+              @click="use(p.id)"
             >
               {{ t('common.use') }}
             </button>
@@ -172,20 +298,32 @@ onBeforeUnmount(() => off?.());
               type="button"
               class="ph-btn ph-small"
               :disabled="!!busy"
-              @click="run('refresh', () => rpc('refreshProfile', { id: p.id }))"
+              :aria-label="`${t('common.update')} ${p.name}`"
+              @click="refresh(p)"
             >
-              {{ t('common.update') }}
+              {{ busy === `refresh:${p.id}` ? t('profiles.updating') : t('common.update') }}
             </button>
-            <button type="button" class="ph-btn ph-small" @click="show(p.id)">
-              {{ t('common.view') }}
+            <button
+              type="button"
+              class="ph-btn ph-small"
+              :aria-label="`${t(p.kind === 'local' ? 'common.edit' : 'common.view')} ${p.name}`"
+              @click="show(p.id)"
+            >
+              {{ t(p.kind === 'local' ? 'common.edit' : 'common.view') }}
             </button>
-            <button type="button" class="ph-btn ph-small" @click="rename(p)">
+            <button
+              type="button"
+              class="ph-btn ph-small"
+              :aria-label="`${t('common.rename')} ${p.name}`"
+              @click="rename(p)"
+            >
               {{ t('common.rename') }}
             </button>
             <button
               type="button"
               class="ph-btn ph-small danger"
               :disabled="!!busy"
+              :aria-label="`${t('common.delete')} ${p.name}`"
               @click="remove(p)"
             >
               {{ t('common.delete') }}
@@ -195,70 +333,8 @@ onBeforeUnmount(() => off?.());
       </ul>
     </div>
 
-    <h3 class="ph-group-title">{{ t('profiles.addRemote') }}</h3>
-
-    <div class="ph-card">
-      <form class="form" @submit.prevent="addRemote">
-        <input
-          v-model="remote.url"
-          class="ph-input wide"
-          type="url"
-          required
-          :placeholder="t('profiles.url')"
-          data-testid="remote-url"
-        />
-        <input v-model="remote.name" class="ph-input" :placeholder="t('profiles.name')" />
-        <input v-model="remote.userAgent" class="ph-input" :placeholder="t('profiles.userAgent')" />
-        <button
-          type="submit"
-          class="ph-btn primary"
-          :disabled="busy === 'add-remote'"
-          data-testid="remote-add"
-        >
-          {{ t('common.add') }}
-        </button>
-      </form>
-    </div>
-
-    <h3 class="ph-group-title">{{ t('profiles.addLocal') }}</h3>
-
-    <div class="ph-card">
-      <form class="form column" @submit.prevent="addLocal">
-        <div class="form">
-          <input
-            v-model="local.name"
-            class="ph-input"
-            required
-            :placeholder="t('profiles.localName')"
-            data-testid="local-name"
-          />
-          <label class="ph-btn">
-            {{ t('profiles.chooseFile') }}
-            <input type="file" accept=".yaml,.yml,.txt,.conf" hidden @change="readFile" />
-          </label>
-        </div>
-        <textarea
-          v-model="local.text"
-          class="ph-textarea"
-          required
-          :placeholder="t('profiles.localText')"
-          data-testid="local-text"
-        />
-        <div>
-          <button
-            type="submit"
-            class="ph-btn primary"
-            :disabled="busy === 'add-local'"
-            data-testid="local-add"
-          >
-            {{ t('common.add') }}
-          </button>
-        </div>
-      </form>
-    </div>
-
     <template v-if="detail">
-      <h3 class="ph-group-title">
+      <h3 ref="detailTitle" class="ph-group-title" tabindex="-1">
         {{ detail.kind === 'default' ? t('profile.default') : detail.name }}
       </h3>
       <div class="ph-card" data-testid="profile-detail">
@@ -280,23 +356,150 @@ onBeforeUnmount(() => off?.());
         </p>
         <template v-if="detail.kind !== 'default'">
           <p v-if="!detail.editable" class="ph-small ph-muted">{{ t('profiles.readOnly') }}</p>
-          <textarea v-model="editText" class="ph-textarea tall" :readonly="!detail.editable" />
+          <textarea
+            v-model="editText"
+            class="ph-textarea tall"
+            spellcheck="false"
+            :readonly="!detail.editable"
+            :aria-label="detail.name"
+            data-testid="profile-text"
+          />
+          <p
+            v-if="problem('detail')"
+            class="ph-banner error"
+            role="alert"
+            data-testid="profiles-error"
+          >
+            {{ problem('detail') }}
+          </p>
+        </template>
+        <div class="form">
           <button
             v-if="detail.editable"
             type="button"
             class="ph-btn primary"
-            :disabled="busy === 'save-text'"
+            :disabled="busy === 'save-text' || !dirty"
+            data-testid="profile-save"
             @click="saveText"
           >
             {{ t('common.save') }}
           </button>
-        </template>
+          <button type="button" class="ph-btn" @click="close">{{ t('common.close') }}</button>
+          <span v-if="dirty" class="ph-small ph-muted">{{ t('common.unsaved') }}</span>
+        </div>
       </div>
     </template>
+
+    <h3 class="ph-group-title">{{ t('profiles.addRemote') }}</h3>
+
+    <div class="ph-card">
+      <form class="form" @submit.prevent="addRemote">
+        <label class="ph-field wide">
+          <span>{{ t('profiles.url') }}</span>
+          <input
+            v-model="remote.url"
+            class="ph-input"
+            type="url"
+            required
+            placeholder="https://"
+            autocomplete="off"
+            spellcheck="false"
+            data-testid="remote-url"
+          />
+        </label>
+        <label class="ph-field">
+          <span>{{ t('profiles.name') }}</span>
+          <input v-model="remote.name" class="ph-input" autocomplete="off" />
+        </label>
+        <label class="ph-field">
+          <span>{{ t('profiles.userAgent') }}</span>
+          <input
+            v-model="remote.userAgent"
+            class="ph-input"
+            placeholder="clash.meta"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </label>
+        <p
+          v-if="problem('remote')"
+          class="ph-banner error full"
+          role="alert"
+          data-testid="profiles-error"
+        >
+          {{ problem('remote') }}
+        </p>
+        <div class="full">
+          <button type="submit" class="ph-btn primary" :disabled="!!busy" data-testid="remote-add">
+            {{ busy === 'add-remote' ? t('profiles.adding') : t('common.add') }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <h3 class="ph-group-title">{{ t('profiles.addLocal') }}</h3>
+
+    <div class="ph-card">
+      <form class="form" @submit.prevent="addLocal">
+        <label class="ph-field">
+          <span>{{ t('profiles.name') }}</span>
+          <input
+            v-model="local.name"
+            class="ph-input"
+            autocomplete="off"
+            data-testid="local-name"
+          />
+        </label>
+        <button type="button" class="ph-btn choose" @click="fileInput?.click()">
+          {{ t('profiles.chooseFile') }}
+        </button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept=".yaml,.yml,.txt,.conf,.bak,.json"
+          hidden
+          data-testid="local-file"
+          @change="readFile"
+        />
+        <label class="ph-field full">
+          <span>{{ t('profiles.localText') }}</span>
+          <textarea
+            v-model="local.text"
+            class="ph-textarea"
+            required
+            spellcheck="false"
+            data-testid="local-text"
+          />
+        </label>
+        <p
+          v-if="problem('local')"
+          class="ph-banner error full"
+          role="alert"
+          data-testid="profiles-error"
+        >
+          {{ problem('local') }}
+        </p>
+        <div class="full">
+          <button type="submit" class="ph-btn primary" :disabled="!!busy" data-testid="local-add">
+            {{ t('common.add') }}
+          </button>
+        </div>
+      </form>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.details {
+  max-height: 30vh;
+  margin: 6px 0;
+  padding-left: 18px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.details + p {
+  margin: 0;
+}
 .list {
   list-style: none;
   margin: 0;
@@ -330,19 +533,36 @@ onBeforeUnmount(() => off?.());
 .form {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px 12px;
   align-items: center;
 }
-.form.column {
-  flex-direction: column;
-  align-items: stretch;
+.form > .ph-field {
+  flex: 1 1 200px;
 }
-.wide {
-  flex: 1 1 320px;
+.form > .wide {
+  flex: 1 1 100%;
+}
+.form > .full {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.choose {
+  align-self: flex-end;
 }
 .tall {
   min-height: 320px;
   margin: 8px 0;
+}
+h3:focus {
+  outline: none;
+}
+@media (max-width: 760px) {
+  .row {
+    flex-direction: column;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
 }
 .error-text {
   color: var(--ph-danger);

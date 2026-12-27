@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, type Component } from 'vue';
 import Icon, { type IconName } from '../../ui/components/Icon.vue';
+import SiteAccessBanner from '../../ui/components/SiteAccessBanner.vue';
+import { useStatus } from '../../ui/composables/useStatus.ts';
+import { unsaved } from '../../ui/composables/useUnsaved.ts';
 import { t, type MessageKey } from '../../ui/i18n.ts';
 import AboutSection from '../../ui/options/AboutSection.vue';
 import DiagnosticsSection from '../../ui/options/DiagnosticsSection.vue';
@@ -20,6 +23,8 @@ interface Section {
   /** Give each sidebar icon a distinct background color, as in macOS System Settings. */
   color: string;
   component: Component;
+  /** Find the section in the sidebar search by these labels as well as by its name. */
+  contains?: MessageKey[];
 }
 
 const sections: Section[] = [
@@ -29,6 +34,7 @@ const sections: Section[] = [
     icon: 'profiles',
     color: 'var(--ph-accent)',
     component: ProfilesSection,
+    contains: ['profiles.url', 'profiles.addLocal', 'profiles.localText'],
   },
   {
     id: 'proxies',
@@ -36,6 +42,7 @@ const sections: Section[] = [
     icon: 'nodes',
     color: 'var(--ph-indigo)',
     component: ProxiesSection,
+    contains: ['proxies.manual', 'proxies.add', 'proxies.import'],
   },
   {
     id: 'groups',
@@ -50,6 +57,7 @@ const sections: Section[] = [
     icon: 'rules',
     color: 'var(--ph-orange)',
     component: RulesSection,
+    contains: ['rules.custom', 'rules.sites', 'rules.tester'],
   },
   { id: 'log', label: 'nav.log', icon: 'log', color: 'var(--ph-gray)', component: LogSection },
   {
@@ -58,14 +66,41 @@ const sections: Section[] = [
     icon: 'identity',
     color: 'var(--ph-green)',
     component: IdentitySection,
+    contains: [
+      'identity.mode',
+      'identity.country',
+      'identity.part.timezone',
+      'identity.part.language',
+      'identity.part.acceptLanguage',
+      'identity.exclude',
+      'identity.webrtc',
+    ],
   },
-  { id: 'io', label: 'nav.io', icon: 'io', color: 'var(--ph-teal)', component: ExportSection },
+  {
+    id: 'io',
+    label: 'nav.io',
+    icon: 'io',
+    color: 'var(--ph-teal)',
+    component: ExportSection,
+    contains: ['backup.title', 'backup.choose', 'io.export', 'io.redact'],
+  },
   {
     id: 'settings',
     label: 'nav.settings',
     icon: 'settings',
     color: 'var(--ph-gray)',
     component: SettingsSection,
+    contains: [
+      'settings.preset',
+      'settings.language',
+      'settings.autoTest',
+      'settings.requestLog',
+      'settings.incognito',
+      'settings.localResolve',
+      'settings.bypass',
+      'settings.userAgent',
+      'settings.geodata',
+    ],
   },
   {
     id: 'diagnostics',
@@ -73,6 +108,7 @@ const sections: Section[] = [
     icon: 'diagnostics',
     color: 'var(--ph-red)',
     component: DiagnosticsSection,
+    contains: ['diagnostics.refresh'],
   },
   {
     id: 'about',
@@ -85,14 +121,36 @@ const sections: Section[] = [
 
 const current = ref(location.hash.slice(1) || 'profiles');
 const active = computed(() => sections.find((s) => s.id === current.value) ?? sections[0]!);
+const { status } = useStatus();
 const query = ref('');
 const visible = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return q ? sections.filter((s) => t(s.label).toLowerCase().includes(q)) : sections;
+  return q
+    ? sections.filter((s) =>
+        [s.label, ...(s.contains ?? [])].some((key) => t(key).toLowerCase().includes(q)),
+      )
+    : sections;
 });
+
+/** Keep only sections with unsaved input, so every other section loads current data when it opens. */
+const kept = computed(() =>
+  sections
+    .filter((s) => unsaved.has(s.id))
+    .map((s) => (s.component as { __name?: string }).__name ?? ''),
+);
+
 const onHash = () => (current.value = location.hash.slice(1) || 'profiles');
-onMounted(() => addEventListener('hashchange', onHash));
-onBeforeUnmount(() => removeEventListener('hashchange', onHash));
+const onLeave = (event: BeforeUnloadEvent) => {
+  if (unsaved.size) event.preventDefault();
+};
+onMounted(() => {
+  addEventListener('hashchange', onHash);
+  addEventListener('beforeunload', onLeave);
+});
+onBeforeUnmount(() => {
+  removeEventListener('hashchange', onHash);
+  removeEventListener('beforeunload', onLeave);
+});
 </script>
 
 <template>
@@ -112,13 +170,22 @@ onBeforeUnmount(() => removeEventListener('hashchange', onHash));
         :href="`#${s.id}`"
         class="item"
         :class="{ active: s.id === active.id }"
+        :aria-current="s.id === active.id ? 'page' : undefined"
         :data-testid="`nav-${s.id}`"
       >
         <span class="tile" :style="{ background: s.color }"
           ><Icon :name="s.icon" :size="14" :stroke="2.2"
         /></span>
         <span class="label">{{ t(s.label) }}</span>
+        <span
+          v-if="unsaved.has(s.id)"
+          class="dot"
+          role="img"
+          :aria-label="t('common.unsaved')"
+          :title="t('common.unsaved')"
+        />
       </a>
+      <p v-if="!visible.length" class="empty ph-small ph-muted">{{ t('nav.noMatch') }}</p>
     </nav>
     <main class="content">
       <header class="title">
@@ -127,7 +194,13 @@ onBeforeUnmount(() => removeEventListener('hashchange', onHash));
         /></span>
         <h2>{{ t(active.label) }}</h2>
       </header>
-      <component :is="active.component" :key="active.id" />
+      <SiteAccessBanner
+        v-if="status?.enabled && status.siteAccess === 'unrouted'"
+        :access="status.siteAccess"
+      />
+      <KeepAlive :include="kept">
+        <component :is="active.component" :key="active.id" />
+      </KeepAlive>
     </main>
   </div>
 </template>
@@ -223,6 +296,20 @@ onBeforeUnmount(() => removeEventListener('hashchange', onHash));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--ph-orange);
+}
+.item.active .dot {
+  background: currentcolor;
+}
+.empty {
+  margin: 8px;
 }
 .content {
   flex: 1;

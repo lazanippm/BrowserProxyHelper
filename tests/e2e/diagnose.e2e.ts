@@ -17,6 +17,7 @@ rules:
 
 interface LogEntry {
   url: string;
+  time: number;
   error?: string;
   statusCode?: number;
   route: { via: string[] };
@@ -50,14 +51,33 @@ test('A 403 without an authentication challenge produces a hint and logs the pro
   const site = await rpc<{ lastFailure?: { hint?: { key: string } } }>('getSite');
   expect(site.lastFailure?.hint?.key).toBe('auth-no-challenge');
 
-  // Changing proxies must leave the original route in the log.
+  // Changing proxies must leave the original route in the log. The browser may retry the failed page through
+  // the new one, so look for the same entry.
+  const { time } = (await failure(rpc, 'strict.test'))!;
   await rpc('selectProxy', { group: 'PROXY', proxy: 'Healthy' });
-  expect((await failure(rpc, 'strict.test'))?.route.via).toEqual(['PROXY', 'Strict auth']);
+  const entries = await rpc<LogEntry[]>('getLog', { failuresOnly: true, search: 'strict.test' });
+  expect(entries.find((entry) => entry.time === time)?.route.via).toEqual(['PROXY', 'Strict auth']);
 
   // The request log in Settings also shows the hint.
   await extensionPage.goto(extensionPage.url().replace(/#.*$/, '#log'));
   await expect(extensionPage.getByTestId('log-hint').first()).toContainText('407');
   await page.close();
+});
+
+test('Latency tests do not count a refusal by the proxy as an answer', async ({ rpc }) => {
+  await rpc('addLocalProfile', { name: 'Refusals', text: PROFILE });
+  interface Status {
+    groups: Array<{
+      name: string;
+      members: Array<{ name: string; delay?: number | null; failure?: number | string }>;
+    }>;
+  }
+  const status = await rpc<Status>('testGroup', { group: 'GLOBAL' });
+  const members = status.groups.find((g) => g.name === 'GLOBAL')!.members;
+  const strict = members.find((m) => m.name === 'Strict auth');
+  expect(strict).toMatchObject({ delay: null, failure: 403 });
+  // The browser gives up after the second challenge.
+  expect(members.find((m) => m.name === 'Wrong password')?.delay).toBeNull();
 });
 
 test('Hints distinguish rejected credentials, unreachable proxies and blocked requests', async ({

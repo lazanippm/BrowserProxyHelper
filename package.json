@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "e2e": "playwright test -c tests/e2e/playwright.config.ts --project=chromium",
     "e2e:edge": "playwright test -c tests/e2e/playwright.config.ts --project=msedge",
+    "e2e:firefox": "playwright test -c tests/firefox/playwright.config.ts",
     "e2e:install": "playwright install chromium --no-shell",
     "spike": "node spikes/run.ts",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build && pnpm build:firefox",

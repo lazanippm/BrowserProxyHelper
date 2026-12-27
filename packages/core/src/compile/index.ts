@@ -14,6 +14,7 @@ import {
   type EffectiveConfig,
   type EffectiveGroup,
   type EffectiveProxy,
+  type ResolvedRule,
 } from '../resolve/index.ts';
 import type { LogicNode, MatchSet, RoutingTable } from '../runtime/index.ts';
 import { parseDomainPattern } from '../util/domain.ts';
@@ -58,7 +59,7 @@ export interface GroupStatus {
 
 export interface RuleMeta {
   raw: string;
-  origin: 'site' | 'overlay' | 'config';
+  origin: ResolvedRule['origin'];
   target: string | null;
   skip?: string;
 }
@@ -72,6 +73,8 @@ export interface CompileMeta {
   missingRuleSets: string[];
   /** Path through groups to a proxy, keyed by rule target. */
   via: Record<string, string[]>;
+  /** Proxy names behind the emitted PAC entries, including failover and load balancing. */
+  exits: Record<string, string[]>;
   /** Selection path for global mode. */
   globalVia: string[];
 }
@@ -82,11 +85,16 @@ export interface CompileResult {
   diagnostics: Diagnostic[];
 }
 
+interface Outbound {
+  pac: string;
+  proxy?: string;
+}
+
 interface Resolution {
   /** PAC entries in failover order. */
-  entries: string[];
+  entries: Outbound[];
   /** One entry per load-balancing member. */
-  balance?: string[];
+  balance?: Outbound[];
   via: string[];
 }
 
@@ -161,6 +169,7 @@ export function compileRouting(input: CompileInput): CompileResult {
     probeTokens: {},
     missingRuleSets: [],
     via: {},
+    exits: {},
     globalVia: [],
   };
 
@@ -182,12 +191,12 @@ export function compileRouting(input: CompileInput): CompileResult {
     state.health[name] ?? state.health[resolution.via[resolution.via.length - 1] ?? ''];
 
   const resolveName = (name: string, stack: string[]): Resolution | null => {
-    if (DIRECT_NAMES.has(name)) return { entries: ['DIRECT'], via: [name] };
-    if (REJECT_NAMES.has(name)) return { entries: [blackhole], via: [name] };
+    if (DIRECT_NAMES.has(name)) return { entries: [{ pac: 'DIRECT' }], via: [name] };
+    if (REJECT_NAMES.has(name)) return { entries: [{ pac: blackhole }], via: [name] };
     const proxy = config.proxies.get(name);
     if (proxy) {
       const entry = pacEntry(proxy);
-      return entry ? { entries: [entry], via: [name] } : null;
+      return entry ? { entries: [{ pac: entry, proxy: name }], via: [name] } : null;
     }
     const group = config.groups.get(name);
     if (!group || stack.includes(name)) return null;
@@ -213,7 +222,7 @@ export function compileRouting(input: CompileInput): CompileResult {
       status.empty = filtered ? 'filtered' : 'unsupported';
       if (filtered) {
         const fallback = resolveName(group.emptyFallback, stack) ?? {
-          entries: ['DIRECT'],
+          entries: [{ pac: 'DIRECT' }],
           via: ['DIRECT'],
         };
         bag.info(
@@ -239,7 +248,7 @@ export function compileRouting(input: CompileInput): CompileResult {
         group.name,
       );
       return {
-        entries: [reject ? blackhole : 'DIRECT'],
+        entries: [{ pac: reject ? blackhole : 'DIRECT' }],
         via: [group.name, reject ? 'REJECT' : 'DIRECT'],
       };
     }
@@ -249,11 +258,11 @@ export function compileRouting(input: CompileInput): CompileResult {
     const health: HealthMap = {};
     for (const u of usable) health[u.name] = healthOf(u.name, u.res);
     const chainOf = (ordered: string[]) => {
-      const entries: string[] = [];
+      const entries: Outbound[] = [];
       for (const name of ordered) {
         const res = byName.get(name)!;
         for (const entry of res.balance ? [res.entries[0]!] : res.entries) {
-          if (!entries.includes(entry)) entries.push(entry);
+          if (!entries.some((candidate) => candidate.pac === entry.pac)) entries.push(entry);
         }
         if (entries.length >= maxChain) break;
       }
@@ -304,18 +313,26 @@ export function compileRouting(input: CompileInput): CompileResult {
   };
 
   const targetOf = (name: string): number => {
-    const res = resolveName(name, []) ?? { entries: [blackhole], via: [name, 'REJECT'] };
+    const res: Resolution = resolveName(name, []) ?? {
+      entries: [{ pac: blackhole }],
+      via: [name, 'REJECT'],
+    };
     meta.via[name] = res.via;
+    if (!Object.hasOwn(meta.exits, name)) {
+      meta.exits[name] = (res.balance ?? res.entries).flatMap(({ proxy }) =>
+        proxy ? [proxy] : [],
+      );
+    }
     if (res.balance) {
       let index = balanceIndex.get(name);
       if (index === undefined) {
         index = table.loadBalance.length;
-        table.loadBalance.push(res.balance.map(intern));
+        table.loadBalance.push(res.balance.map(({ pac }) => intern(pac)));
         balanceIndex.set(name, index);
       }
       return -(index + 1);
     }
-    return intern(res.entries.join('; '));
+    return intern(res.entries.map(({ pac }) => pac).join('; '));
   };
 
   table.fallbackTarget = intern('DIRECT');
